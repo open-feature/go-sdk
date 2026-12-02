@@ -391,15 +391,20 @@ func (e *eventExecutor) triggerEvent(event Event, handler FeatureProvider) {
 
 // executeHandler is a helper which performs the actual invocation of the callback
 func (e *eventExecutor) executeHandler(f func(details EventDetails), event Event) {
-	go runHandler(f, EventDetails{
+	details := EventDetails{
 		ProviderName: event.ProviderName,
 		ProviderEventDetails: ProviderEventDetails{
 			Message:       event.Message,
 			FlagChanges:   event.FlagChanges,
 			EventMetadata: event.EventMetadata,
-			ErrorCode:     event.ErrorCode,
 		},
-	})
+	}
+	// Requirement 5.1.5: only PROVIDER_ERROR events carry an error code.
+	if event.EventType == ProviderError {
+		details.ErrorCode = event.ErrorCode
+	}
+
+	go runHandler(f, details)
 }
 
 // runHandler invokes a handler, absorbing a panic so it cannot reach whoever
