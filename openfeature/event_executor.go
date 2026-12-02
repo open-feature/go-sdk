@@ -397,6 +397,7 @@ func (e *eventExecutor) executeHandler(f func(details EventDetails), event Event
 			Message:       event.Message,
 			FlagChanges:   event.FlagChanges,
 			EventMetadata: event.EventMetadata,
+			ErrorCode:     event.ErrorCode,
 		},
 	})
 }

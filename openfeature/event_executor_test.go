@@ -248,6 +248,65 @@ func TestEventHandler_clientAssociation(t *testing.T) {
 	}
 }
 
+// Requirement 5.1.5: PROVIDER_ERROR events SHOULD populate the provider event
+// details's error code field. Handlers must receive the error code the provider
+// set on the event.
+func TestEventHandler_ErrorCodeForwardedToHandlers(t *testing.T) {
+	t.Cleanup(resetSingleton)
+
+	eventingImpl := &ProviderEventing{
+		c: make(chan Event, 1),
+	}
+
+	provider := struct {
+		FeatureProvider
+		EventHandler
+	}{
+		NoopProvider{},
+		eventingImpl,
+	}
+
+	if err := SetProviderAndWait(provider); err != nil {
+		t.Fatal(err)
+	}
+
+	// The provider is READY, so neither handler runs on registration.
+	apiRsp := make(chan EventDetails, 1)
+	apiCallback := func(e EventDetails) {
+		apiRsp <- e
+	}
+	AddHandler(ProviderError, &apiCallback)
+
+	clientRsp := make(chan EventDetails, 1)
+	clientCallback := func(e EventDetails) {
+		clientRsp <- e
+	}
+	NewDefaultClient().AddHandler(ProviderError, &clientCallback)
+
+	eventingImpl.Invoke(Event{
+		ProviderName: "provider",
+		EventType:    ProviderError,
+		ProviderEventDetails: ProviderEventDetails{
+			Message:   "connection lost",
+			ErrorCode: ProviderFatalCode,
+		},
+	})
+
+	for name, rsp := range map[string]chan EventDetails{"api": apiRsp, "client": clientRsp} {
+		select {
+		case details := <-rsp:
+			if details.Message != "connection lost" {
+				t.Errorf("%s handler: got message %q, want %q", name, details.Message, "connection lost")
+			}
+			if details.ErrorCode != ProviderFatalCode {
+				t.Errorf("%s handler: got error code %q, want %q", name, details.ErrorCode, ProviderFatalCode)
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s handler: timed out waiting for callback", name)
+		}
+	}
+}
+
 // Requirement 5.2.5 If a handler function terminates abnormally, other handler functions MUST run.
 func TestEventHandler_ErrorHandling(t *testing.T) {
 	t.Cleanup(resetSingleton)
