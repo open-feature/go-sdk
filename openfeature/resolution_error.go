@@ -108,14 +108,14 @@ func NewGeneralResolutionError(msg string, errs ...error) ResolutionError {
 // An optional wrapped cause can be supplied so errors.Is/errors.As keep
 // working across conversions.
 func NewResolutionError(code ErrorCode, msg string, errs ...error) ResolutionError {
-	if !isValidErrorCode(code) {
+	if !code.isValid() {
 		code = GeneralCode
 	}
 	return newResolutionError(code, msg, errs...)
 }
 
-func isValidErrorCode(code ErrorCode) bool {
-	switch code {
+func (c ErrorCode) isValid() bool {
+	switch c {
 	case ProviderNotReadyCode, ProviderFatalCode, FlagNotFoundCode, ParseErrorCode,
 		TypeMismatchCode, TargetingKeyMissingCode, InvalidContextCode, GeneralCode:
 		return true
