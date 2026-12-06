@@ -391,12 +391,15 @@ func (e *eventExecutor) triggerEvent(event Event, handler FeatureProvider) {
 
 // executeHandler is a helper which performs the actual invocation of the callback
 func (e *eventExecutor) executeHandler(f func(details EventDetails), event Event) {
+	// Each handler runs in its own goroutine, so it gets its own copy of the
+	// event's FlagChanges and EventMetadata: a handler that modifies them must
+	// not race with, or be seen by, the other handlers or the provider.
 	details := EventDetails{
 		ProviderName: event.ProviderName,
 		ProviderEventDetails: ProviderEventDetails{
 			Message:       event.Message,
-			FlagChanges:   event.FlagChanges,
-			EventMetadata: event.EventMetadata,
+			FlagChanges:   slices.Clone(event.FlagChanges),
+			EventMetadata: maps.Clone(event.EventMetadata),
 		},
 	}
 	// Requirement 5.1.5: only PROVIDER_ERROR events carry an error code.
