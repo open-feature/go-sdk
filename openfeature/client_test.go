@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1121,6 +1122,31 @@ func TestTrack(t *testing.T) {
 			client.Track(ctx, test.eventName, test.inCtx.invocation, TrackingEventDetails{})
 		})
 	}
+}
+
+// Track reads the client's evaluation context, so it must not race with SetEvaluationContext.
+// Run with -race to detect a regression.
+func TestTrack_ConcurrentWithSetEvaluationContext(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient("test-client", resolver, nil)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 100 {
+			client.SetEvaluationContext(NewTargetlessEvaluationContext(map[string]any{"i": i}))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			client.Track(t.Context(), "example-event", EvaluationContext{}, TrackingEventDetails{})
+		}
+	}()
+	wg.Wait()
 }
 
 func TestFlattenContext(t *testing.T) {

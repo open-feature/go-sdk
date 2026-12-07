@@ -642,7 +642,7 @@ func (c *Client) Track(ctx context.Context, trackingEventName string, evalCtx Ev
 //   - invocation (highest precedence)
 func (c *Client) forTracking(ctx context.Context, evalCtx EvaluationContext) (Tracker, EvaluationContext) {
 	provider, _, globalEvalCtx := c.providerBinding(c.metadata.domain)
-	evalCtx = mergeContexts(evalCtx, c.evaluationContext, TransactionContext(ctx), globalEvalCtx)
+	evalCtx = mergeContexts(evalCtx, c.EvaluationContext(), TransactionContext(ctx), globalEvalCtx)
 	trackingProvider, ok := provider.(Tracker)
 	if !ok {
 		trackingProvider = NoopProvider{}
