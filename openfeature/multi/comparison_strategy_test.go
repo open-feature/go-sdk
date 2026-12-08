@@ -858,6 +858,40 @@ func Test_ComparisonStrategy_ObjectEvaluation(t *testing.T) {
 		assert.Equal(t, of.NewGeneralResolutionError(ErrAggregationNotAllowed.Error()), result.ResolutionError)
 		assert.False(t, result.FlagMetadata[MetadataFallbackUsed].(bool))
 	})
+
+	t.Run("uncomparable default returns ErrAggregationNotAllowed on every evaluation", func(t *testing.T) {
+		uncomparableDefault := map[string]any{"k": "v"}
+
+		// Without a custom comparator the evaluation is rejected before any
+		// provider is called. The providers are configured anyway, so that an
+		// evaluation which does reach them yields the fallback result.
+		ctrl := gomock.NewController(t)
+		fallback := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(fallback, map[string]any{"k": "fallback"}, true, TestErrorNone, true)
+		provider1 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider1, map[string]any{"k": "one"}, true, TestErrorNone, true)
+		provider2 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider2, map[string]any{"k": "two"}, true, TestErrorNone, true)
+
+		strategy := newComparisonStrategy([]NamedProvider{
+			&namedProvider{
+				name:            "test-provider1",
+				FeatureProvider: provider1,
+			},
+			&namedProvider{
+				name:            "test-provider2",
+				FeatureProvider: provider2,
+			},
+		}, fallback, nil)
+
+		for i := range 2 {
+			result := strategy(t.Context(), testFlag, uncomparableDefault, of.FlattenedContext{})
+			assert.Equal(t, uncomparableDefault, result.Value, "evaluation %d", i+1)
+			assert.Equal(t, of.ErrorReason, result.Reason, "evaluation %d", i+1)
+			assert.Equal(t, of.NewGeneralResolutionError(ErrAggregationNotAllowed.Error()), result.ResolutionError, "evaluation %d", i+1)
+			assert.False(t, result.FlagMetadata[MetadataFallbackUsed].(bool), "evaluation %d", i+1)
+		}
+	})
 }
 
 func Test_defaultComparator_UncomparableValues(t *testing.T) {
