@@ -98,48 +98,48 @@ url_api = "https://api.github.com/repos/golangci/golangci-lint/releases/assets/6
 provenance = "github-attestations"
 
 [[tools.goreleaser]]
-version = "2.20.3"
+version = "2.20.4"
 backend = "aqua:goreleaser/goreleaser"
-specifiers = ["2.20.3"]
+specifiers = ["2.20.4"]
 
 [tools.goreleaser."platforms.linux-arm64"]
-checksum = "sha256:cfce0afc7bcc14447df211cc10c0012cfc395646070bcf23e840b16cbce6d204"
-url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/770449451"
+checksum = "sha256:90bc511f691c9703ee707fc3bca7626ea5291a13ea1e5d098f034bf5385d3fa2"
+url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.4/goreleaser_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/830416365"
 provenance = "github-attestations"
 
 [tools.goreleaser."platforms.linux-arm64-musl"]
-checksum = "sha256:cfce0afc7bcc14447df211cc10c0012cfc395646070bcf23e840b16cbce6d204"
-url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/770449451"
+checksum = "sha256:90bc511f691c9703ee707fc3bca7626ea5291a13ea1e5d098f034bf5385d3fa2"
+url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.4/goreleaser_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/830416365"
 provenance = "github-attestations"
 
 [tools.goreleaser."platforms.linux-x64"]
-checksum = "sha256:a36d5d7d07a5e538e052cef2a9f93f1cd4af493cf5a3712b9177c1ebe360f0e7"
-url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/770449622"
+checksum = "sha256:3b12cc7a097300fdb48ab71acb594a18050161a59be59fa63f688322bf082fe7"
+url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.4/goreleaser_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/830416357"
 provenance = "github-attestations"
 
 [tools.goreleaser."platforms.linux-x64-musl"]
-checksum = "sha256:a36d5d7d07a5e538e052cef2a9f93f1cd4af493cf5a3712b9177c1ebe360f0e7"
-url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/770449622"
+checksum = "sha256:3b12cc7a097300fdb48ab71acb594a18050161a59be59fa63f688322bf082fe7"
+url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.4/goreleaser_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/830416357"
 provenance = "github-attestations"
 
 [tools.goreleaser."platforms.macos-arm64"]
-checksum = "sha256:e2c896685fcdb3ec255ce30e86ab073d56f3c02eb539061e749e98d9be1fc2b6"
-url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Darwin_all.tar.gz"
-url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/770449537"
+checksum = "sha256:af253ea50be928a73443895f97474f568a1a1e64ebceb211f2809fb3dfecc8fe"
+url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.4/goreleaser_Darwin_all.tar.gz"
+url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/830416435"
 provenance = "github-attestations"
 
 [tools.goreleaser."platforms.macos-x64"]
-checksum = "sha256:e2c896685fcdb3ec255ce30e86ab073d56f3c02eb539061e749e98d9be1fc2b6"
-url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Darwin_all.tar.gz"
-url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/770449537"
+checksum = "sha256:af253ea50be928a73443895f97474f568a1a1e64ebceb211f2809fb3dfecc8fe"
+url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.4/goreleaser_Darwin_all.tar.gz"
+url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/830416435"
 provenance = "github-attestations"
 
 [tools.goreleaser."platforms.windows-x64"]
-checksum = "sha256:ef69177888fd7f4048a101f3cca8cc62a56b05b246201798fca5214304ba693d"
-url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Windows_x86_64.zip"
-url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/770449693"
+checksum = "sha256:3b5e25996943988bf3046cc040876783f640f0ba98ae1a1abb1efd71845a1e03"
+url = "https://github.com/goreleaser/goreleaser/releases/download/v2.20.4/goreleaser_Windows_x86_64.zip"
+url_api = "https://api.github.com/repos/goreleaser/goreleaser/releases/assets/830416276"
 provenance = "github-attestations"
