@@ -1141,6 +1141,9 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			if details.Message != "provider is in fatal state" {
 				t.Errorf("got message %q, want %q", details.Message, "provider is in fatal state")
 			}
+			if details.ErrorCode != ProviderFatalCode {
+				t.Errorf("got error code %q, want %q", details.ErrorCode, ProviderFatalCode)
+			}
 		case <-time.After(200 * time.Millisecond):
 			t.Errorf("timed out waiting for callback")
 		}
