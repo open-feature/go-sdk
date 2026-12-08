@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -40,7 +41,7 @@ type Client struct {
 	clientEventing    clientEvent
 	metadata          ClientMetadata
 	hooks             []Hook
-	evaluationContext EvaluationContext
+	evaluationContext atomic.Value // EvaluationContext
 	domain            string
 
 	mx sync.RWMutex
@@ -93,16 +94,13 @@ func (c *Client) RemoveHandler(eventType EventType, callback EventCallback) {
 
 // SetEvaluationContext sets the client's evaluation context
 func (c *Client) SetEvaluationContext(evalCtx EvaluationContext) {
-	c.mx.Lock()
-	defer c.mx.Unlock()
-	c.evaluationContext = evalCtx
+	c.evaluationContext.Store(evalCtx)
 }
 
 // EvaluationContext returns the client's evaluation context
 func (c *Client) EvaluationContext() EvaluationContext {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
-	return c.evaluationContext
+	evalCtx, _ := c.evaluationContext.Load().(EvaluationContext)
+	return evalCtx
 }
 
 // Type represents the type of a flag
@@ -672,8 +670,8 @@ func (c *Client) evaluate(
 	// ensure that the same provider & hooks are used across this transaction to avoid unexpected behaviour
 	provider, globalHooks, globalEvalCtx := c.providerBinding(c.metadata.domain)
 
-	evalCtx = mergeContexts(evalCtx, c.evaluationContext, TransactionContext(ctx), globalEvalCtx) // API (global) -> transaction -> client -> invocation
-	hooks := slices.Concat(globalHooks, c.hooks, options.hooks, provider.Hooks())                 // API, Client, Invocation, Provider
+	evalCtx = mergeContexts(evalCtx, c.EvaluationContext(), TransactionContext(ctx), globalEvalCtx) // API (global) -> transaction -> client -> invocation
+	hooks := slices.Concat(globalHooks, c.hooks, options.hooks, provider.Hooks())                   // API, Client, Invocation, Provider
 
 	var err error
 	hookCtx := HookContext{

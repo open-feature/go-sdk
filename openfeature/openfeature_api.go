@@ -337,12 +337,11 @@ func (a *EvaluationAPI) NewClient(opts ...APIOption) *Client {
 		opt.apply(&o)
 	}
 	return &Client{
-		domain:            o.domain,
-		providerBinding:   a.resolveBinding,
-		clientEventing:    a.eventExecutor,
-		metadata:          NewClientMetadata(o.domain),
-		hooks:             []Hook{},
-		evaluationContext: EvaluationContext{},
+		domain:          o.domain,
+		providerBinding: a.resolveBinding,
+		clientEventing:  a.eventExecutor,
+		metadata:        NewClientMetadata(o.domain),
+		hooks:           []Hook{},
 	}
 }
 

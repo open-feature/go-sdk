@@ -1115,7 +1115,7 @@ func TestTrack(t *testing.T) {
 				return provider, nil, test.inCtx.api
 			}
 			client := newClient("test-client", resolver, mocks.clientHandlerAPI)
-			client.evaluationContext = test.inCtx.client
+			client.SetEvaluationContext(test.inCtx.client)
 			ctx := WithTransactionContext(t.Context(), test.inCtx.txn)
 
 			// action
@@ -1821,12 +1821,11 @@ func TestRequirement_5_3_5(t *testing.T) {
 
 func newClient(domain string, providerBinding providerBindingFn, eventRef clientEvent) *Client {
 	return &Client{
-		domain:            domain,
-		providerBinding:   providerBinding,
-		clientEventing:    eventRef,
-		metadata:          ClientMetadata{domain: domain},
-		hooks:             []Hook{},
-		evaluationContext: EvaluationContext{},
+		domain:          domain,
+		providerBinding: providerBinding,
+		clientEventing:  eventRef,
+		metadata:        ClientMetadata{domain: domain},
+		hooks:           []Hook{},
 	}
 }
 
