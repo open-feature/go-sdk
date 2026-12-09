@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"unicode/utf8"
 )
@@ -40,11 +39,9 @@ type Client struct {
 	providerBinding   providerBindingFn
 	clientEventing    clientEvent
 	metadata          ClientMetadata
-	hooks             []Hook
-	evaluationContext atomic.Value // EvaluationContext
+	hookList          atomic.Pointer[[]Hook]
+	evaluationContext atomic.Pointer[EvaluationContext]
 	domain            string
-
-	mx sync.RWMutex
 }
 
 // interface guard to ensure that Client implements IClient
@@ -70,16 +67,38 @@ func (c *Client) State() State {
 
 // Metadata returns the client's metadata
 func (c *Client) Metadata() ClientMetadata {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
 	return c.metadata
 }
 
-// AddHooks appends to the client's collection of any previously added hooks
+// AddHooks appends to the client's collection of any previously added hooks.
+// AddHooks must not be called concurrently with other calls to AddHooks
+// (or any other method that modifies hooks). It is safe to call while
+// flag evaluations are running.
 func (c *Client) AddHooks(hooks ...Hook) {
-	c.mx.Lock()
-	defer c.mx.Unlock()
-	c.hooks = append(c.hooks, hooks...)
+	if len(hooks) == 0 {
+		return
+	}
+	for {
+		old := c.hookList.Load()
+		var next []Hook
+		if old != nil {
+			next = make([]Hook, 0, len(*old)+len(hooks))
+			next = append(next, *old...)
+		}
+		next = append(next, hooks...)
+		if c.hookList.CompareAndSwap(old, &next) {
+			return
+		}
+	}
+}
+
+// hooks returns the current snapshot of client hooks.
+// The returned slice must not be modified.
+func (c *Client) hooks() []Hook {
+	if h := c.hookList.Load(); h != nil {
+		return *h
+	}
+	return nil
 }
 
 // AddHandler allows to add Client level event handler
@@ -92,15 +111,22 @@ func (c *Client) RemoveHandler(eventType EventType, callback EventCallback) {
 	c.clientEventing.RemoveClientHandler(c.metadata.Domain(), eventType, callback)
 }
 
-// SetEvaluationContext sets the client's evaluation context
+// SetEvaluationContext sets the client's evaluation context, replacing any
+// previously set context. It should be called after the client is created
+// and before it is used.
+// SetEvaluationContext must not be called concurrently with other calls to
+// SetEvaluationContext. It is safe to call while flag evaluations are running.
 func (c *Client) SetEvaluationContext(evalCtx EvaluationContext) {
-	c.evaluationContext.Store(evalCtx)
+	c.evaluationContext.Store(&evalCtx)
 }
 
 // EvaluationContext returns the client's evaluation context
 func (c *Client) EvaluationContext() EvaluationContext {
-	evalCtx, _ := c.evaluationContext.Load().(EvaluationContext)
-	return evalCtx
+	evalCtx := c.evaluationContext.Load()
+	if evalCtx == nil {
+		return EvaluationContext{}
+	}
+	return *evalCtx
 }
 
 // Type represents the type of a flag
@@ -361,9 +387,6 @@ func (c *Client) ObjectValue(ctx context.Context, flag string, defaultValue any,
 //   - evalCtx is the evaluation context used in a flag evaluation (not to be confused with ctx)
 //   - options are optional additional evaluation options e.g. WithHooks & WithHookHints
 func (c *Client) BooleanValueDetails(ctx context.Context, flag string, defaultValue bool, evalCtx EvaluationContext, options ...Option) (BooleanEvaluationDetails, error) {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
-
 	evalOptions := &EvaluationOptions{}
 	for _, option := range options {
 		option(evalOptions)
@@ -397,9 +420,6 @@ func (c *Client) BooleanValueDetails(ctx context.Context, flag string, defaultVa
 //   - evalCtx is the evaluation context used in a flag evaluation (not to be confused with ctx)
 //   - options are optional additional evaluation options e.g. WithHooks & WithHookHints
 func (c *Client) StringValueDetails(ctx context.Context, flag string, defaultValue string, evalCtx EvaluationContext, options ...Option) (StringEvaluationDetails, error) {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
-
 	evalOptions := &EvaluationOptions{}
 	for _, option := range options {
 		option(evalOptions)
@@ -433,9 +453,6 @@ func (c *Client) StringValueDetails(ctx context.Context, flag string, defaultVal
 //   - evalCtx is the evaluation context used in a flag evaluation (not to be confused with ctx)
 //   - options are optional additional evaluation options e.g. WithHooks & WithHookHints
 func (c *Client) FloatValueDetails(ctx context.Context, flag string, defaultValue float64, evalCtx EvaluationContext, options ...Option) (FloatEvaluationDetails, error) {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
-
 	evalOptions := &EvaluationOptions{}
 	for _, option := range options {
 		option(evalOptions)
@@ -469,9 +486,6 @@ func (c *Client) FloatValueDetails(ctx context.Context, flag string, defaultValu
 //   - evalCtx is the evaluation context used in a flag evaluation (not to be confused with ctx)
 //   - options are optional additional evaluation options e.g. WithHooks & WithHookHints
 func (c *Client) IntValueDetails(ctx context.Context, flag string, defaultValue int64, evalCtx EvaluationContext, options ...Option) (IntEvaluationDetails, error) {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
-
 	evalOptions := &EvaluationOptions{}
 	for _, option := range options {
 		option(evalOptions)
@@ -505,9 +519,6 @@ func (c *Client) IntValueDetails(ctx context.Context, flag string, defaultValue 
 //   - evalCtx is the evaluation context used in a flag evaluation (not to be confused with ctx)
 //   - options are optional additional evaluation options e.g. WithHooks & WithHookHints
 func (c *Client) ObjectValueDetails(ctx context.Context, flag string, defaultValue any, evalCtx EvaluationContext, options ...Option) (InterfaceEvaluationDetails, error) {
-	c.mx.RLock()
-	defer c.mx.RUnlock()
-
 	evalOptions := &EvaluationOptions{}
 	for _, option := range options {
 		option(evalOptions)
@@ -671,7 +682,11 @@ func (c *Client) evaluate(
 	provider, globalHooks, globalEvalCtx := c.providerBinding(c.metadata.domain)
 
 	evalCtx = mergeContexts(evalCtx, c.EvaluationContext(), TransactionContext(ctx), globalEvalCtx) // API (global) -> transaction -> client -> invocation
-	hooks := slices.Concat(globalHooks, c.hooks, options.hooks, provider.Hooks())                   // API, Client, Invocation, Provider
+	var clientHooks []Hook
+	if ch := c.hookList.Load(); ch != nil {
+		clientHooks = *ch
+	}
+	hooks := slices.Concat(globalHooks, clientHooks, options.hooks, provider.Hooks()) // API, Client, Invocation, Provider
 
 	var err error
 	hookCtx := HookContext{

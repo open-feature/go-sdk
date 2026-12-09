@@ -341,7 +341,6 @@ func (a *EvaluationAPI) NewClient(opts ...APIOption) *Client {
 		providerBinding: a.resolveBinding,
 		clientEventing:  a.eventExecutor,
 		metadata:        NewClientMetadata(o.domain),
-		hooks:           []Hook{},
 	}
 }
 
