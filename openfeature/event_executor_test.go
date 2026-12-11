@@ -364,6 +364,78 @@ func TestEventHandler_ErrorCodeOnlyForProviderError(t *testing.T) {
 	}
 }
 
+// Handlers run concurrently, so each one must get its own copy of the event's
+// FlagChanges and EventMetadata. A handler that modifies them must not affect
+// the other handlers or the event the provider emitted.
+func TestEventHandler_HandlersGetOwnEventDetails(t *testing.T) {
+	t.Cleanup(resetSingleton)
+
+	eventingImpl := &ProviderEventing{
+		c: make(chan Event, 1),
+	}
+
+	provider := struct {
+		FeatureProvider
+		EventHandler
+	}{
+		NoopProvider{},
+		eventingImpl,
+	}
+
+	if err := SetProviderAndWait(provider); err != nil {
+		t.Fatal(err)
+	}
+
+	// Each handler writes to the details it receives, then reports what it saw.
+	modify := func(name string, rsp chan<- EventDetails) EventCallback {
+		callback := func(e EventDetails) {
+			e.EventMetadata[name] = true
+			e.FlagChanges[0] = name
+			rsp <- e
+		}
+		return &callback
+	}
+
+	apiRsp := make(chan EventDetails, 1)
+	AddHandler(ProviderConfigChange, modify("api", apiRsp))
+
+	clientRsp := make(chan EventDetails, 1)
+	NewDefaultClient().AddHandler(ProviderConfigChange, modify("client", clientRsp))
+
+	metadata := map[string]any{"source": "test"}
+	flagChanges := []string{"flag"}
+	eventingImpl.Invoke(Event{
+		ProviderName: "provider",
+		EventType:    ProviderConfigChange,
+		ProviderEventDetails: ProviderEventDetails{
+			FlagChanges:   flagChanges,
+			EventMetadata: metadata,
+		},
+	})
+
+	for name, rsp := range map[string]chan EventDetails{"api": apiRsp, "client": clientRsp} {
+		select {
+		case details := <-rsp:
+			want := map[string]any{"source": "test", name: true}
+			if !reflect.DeepEqual(details.EventMetadata, want) {
+				t.Errorf("%s handler: got event metadata %v, want %v", name, details.EventMetadata, want)
+			}
+			if !slices.Equal(details.FlagChanges, []string{name}) {
+				t.Errorf("%s handler: got flag changes %v, want %v", name, details.FlagChanges, []string{name})
+			}
+		case <-time.After(time.Second):
+			t.Errorf("%s handler: timed out waiting for callback", name)
+		}
+	}
+
+	if !reflect.DeepEqual(metadata, map[string]any{"source": "test"}) {
+		t.Errorf("event metadata emitted by the provider was modified: %v", metadata)
+	}
+	if !slices.Equal(flagChanges, []string{"flag"}) {
+		t.Errorf("flag changes emitted by the provider were modified: %v", flagChanges)
+	}
+}
+
 // Requirement 5.2.5 If a handler function terminates abnormally, other handler functions MUST run.
 func TestEventHandler_ErrorHandling(t *testing.T) {
 	t.Cleanup(resetSingleton)
