@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -60,7 +61,8 @@ func TestRequirement_1_2_1(t *testing.T) {
 	client.AddHooks(mockHook)
 	client.AddHooks(mockHook, mockHook)
 
-	if len(client.hooks) != 3 {
+	clientHooks := client.hooks()
+	if len(clientHooks) != 3 {
 		t.Error("func client.AddHooks didn't append the list of hooks to the client's existing collection of hooks")
 	}
 }
@@ -1114,12 +1116,107 @@ func TestTrack(t *testing.T) {
 				return provider, nil, test.inCtx.api
 			}
 			client := newClient("test-client", resolver, mocks.clientHandlerAPI)
-			client.evaluationContext = test.inCtx.client
+			client.SetEvaluationContext(test.inCtx.client)
 			ctx := WithTransactionContext(t.Context(), test.inCtx.txn)
 
 			// action
 			client.Track(ctx, test.eventName, test.inCtx.invocation, TrackingEventDetails{})
 		})
+	}
+}
+
+// Track reads the client's evaluation context, so it must not race with SetEvaluationContext.
+// Run with -race to detect a regression.
+func TestTrack_ConcurrentWithSetEvaluationContext(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient("test-client", resolver, nil)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 100 {
+			client.SetEvaluationContext(NewTargetlessEvaluationContext(map[string]any{"i": i}))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			client.Track(t.Context(), "example-event", EvaluationContext{}, TrackingEventDetails{})
+		}
+	}()
+	wg.Wait()
+}
+
+// AddHooks must not lose updates when called concurrently.
+// Run with -race to detect a regression.
+func TestAddHooks_Concurrent(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient(defaultDomain, resolver, nil)
+
+	const goroutines = 20
+	var wg sync.WaitGroup
+	for range goroutines {
+		wg.Go(func() {
+			client.AddHooks(UnimplementedHook{})
+		})
+	}
+	wg.Wait()
+
+	if got := len(client.hooks()); got != goroutines {
+		t.Fatalf("concurrent AddHooks lost hooks: got %d, want %d", got, goroutines)
+	}
+}
+
+// AddHooks must be safe to call while flag evaluations run, and each
+// evaluation should observe a consistent hook snapshot.
+// Run with -race to detect a regression.
+func TestAddHooks_ConcurrentWithEvaluation(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient(defaultDomain, resolver, nil)
+
+	const goroutines = 20
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range goroutines {
+			client.AddHooks(UnimplementedHook{})
+		}
+	})
+	wg.Go(func() {
+		for range goroutines {
+			// NoopProvider returns the supplied default value.
+			got, err := client.BooleanValue(t.Context(), "flag", true, EvaluationContext{})
+			if err != nil || !got {
+				t.Errorf("unexpected evaluation result: value=%v err=%v", got, err)
+				return
+			}
+		}
+	})
+	wg.Wait()
+}
+
+// AddHooks with no hooks is a no-op: it must not panic or alter the collection.
+func TestAddHooks_NoArgsIsNoOp(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient(defaultDomain, resolver, nil)
+
+	client.AddHooks()
+	if got := client.hooks(); len(got) != 0 {
+		t.Fatalf("AddHooks() with no args changed hooks: got %d, want 0", len(got))
+	}
+
+	client.AddHooks(UnimplementedHook{})
+	client.AddHooks()
+	if got := len(client.hooks()); got != 1 {
+		t.Fatalf("AddHooks() with no args changed hooks: got %d, want %d", got, 1)
 	}
 }
 
@@ -1795,12 +1892,10 @@ func TestRequirement_5_3_5(t *testing.T) {
 
 func newClient(domain string, providerBinding providerBindingFn, eventRef clientEvent) *Client {
 	return &Client{
-		domain:            domain,
-		providerBinding:   providerBinding,
-		clientEventing:    eventRef,
-		metadata:          ClientMetadata{domain: domain},
-		hooks:             []Hook{},
-		evaluationContext: EvaluationContext{},
+		domain:          domain,
+		providerBinding: providerBinding,
+		clientEventing:  eventRef,
+		metadata:        ClientMetadata{domain: domain},
 	}
 }
 
@@ -1883,7 +1978,8 @@ func TestRequirement_4_3_8_AfterHookError(t *testing.T) {
 				m := hydratedMocksForClientTests(t, 1)
 				tc.stub(m.providerAPI)
 				hook := NewMockHook(gomock.NewController(t))
-				client := &Client{providerBinding: m.providerBinding, clientEventing: m.clientHandlerAPI, hooks: []Hook{hook}}
+				client := &Client{providerBinding: m.providerBinding, clientEventing: m.clientHandlerAPI}
+				client.AddHooks(hook)
 				hook.EXPECT().Before(gomock.Any(), gomock.Any(), gomock.Any())
 				var hookErr error
 				if fail {
@@ -1939,7 +2035,8 @@ func TestRequirement_4_3_8_TypeMismatch(t *testing.T) {
 		Return(BoolResolutionDetail{Value: true, ProviderResolutionDetail: resolution})
 
 	hook := NewMockHook(gomock.NewController(t))
-	client := &Client{providerBinding: m.providerBinding, clientEventing: m.clientHandlerAPI, hooks: []Hook{hook}}
+	client := &Client{providerBinding: m.providerBinding, clientEventing: m.clientHandlerAPI}
+	client.AddHooks(hook)
 
 	hook.EXPECT().Before(gomock.Any(), gomock.Any(), gomock.Any())
 	// the after stage must not run on an unsuccessful evaluation; no After expectation is registered
