@@ -281,10 +281,12 @@ func (a *EvaluationAPI) shutdownOld(ctx context.Context, oldProvider FeatureProv
 		return
 	}
 
-	namedProviders := slices.Collect(maps.Values(a.domainProviders))
-
-	// check for multiple bindings
-	if oldProvider == a.defaultProvider || slices.Contains(namedProviders, oldProvider) {
+	// check for multiple bindings. Compare through providerReference, as the
+	// event executor does: == panics on value-type providers holding a map,
+	// slice or func, which are valid FeatureProvider implementations.
+	oldRef := newProviderRef(oldProvider)
+	isOld := func(p FeatureProvider) bool { return oldRef.equals(newProviderRef(p)) }
+	if isOld(a.defaultProvider) || slices.ContainsFunc(slices.Collect(maps.Values(a.domainProviders)), isOld) {
 		return
 	}
 
