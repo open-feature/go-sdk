@@ -3,6 +3,7 @@ package multi
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	of "github.com/open-feature/go-sdk/openfeature"
@@ -758,6 +759,154 @@ func Test_ComparisonStrategy_ObjectEvaluation(t *testing.T) {
 		assert.Equal(t, of.NewGeneralResolutionError(ErrAggregationNotAllowed.Error()), result.ResolutionError)
 		assert.False(t, result.FlagMetadata[MetadataFallbackUsed].(bool))
 	})
+
+	t.Run("mixed comparable and uncomparable provider values fall back instead of panicking", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		fallback := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(fallback, successVal, true, TestErrorNone, true)
+		provider1 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider1, successVal, true, TestErrorNone, true)
+		provider2 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider2, map[string]any{"Name": "test"}, true, TestErrorNone, true)
+
+		strategy := newComparisonStrategy([]NamedProvider{
+			&namedProvider{
+				name:            "test-provider1",
+				FeatureProvider: provider1,
+			},
+			&namedProvider{
+				name:            "test-provider2",
+				FeatureProvider: provider2,
+			},
+		}, fallback, nil)
+
+		var result of.GenericResolutionDetail[FlagTypes]
+		assert.NotPanics(t, func() {
+			result = strategy(t.Context(), testFlag, defaultVal, of.FlattenedContext{})
+		})
+		assert.Equal(t, successVal, result.Value)
+		assert.NoError(t, result.Error())
+		assert.Equal(t, ReasonAggregatedFallback, result.Reason)
+		assert.Equal(t, "fallback", result.FlagMetadata[MetadataSuccessfulProviderName])
+		assert.True(t, result.FlagMetadata[MetadataFallbackUsed].(bool))
+	})
+
+	t.Run("dynamically uncomparable struct values fall back instead of panicking", func(t *testing.T) {
+		type envelope struct {
+			Payload any
+		}
+		uncomparableStruct := envelope{Payload: []string{"a"}}
+
+		ctrl := gomock.NewController(t)
+		fallback := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(fallback, successVal, true, TestErrorNone, true)
+		provider1 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider1, uncomparableStruct, true, TestErrorNone, true)
+		provider2 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider2, uncomparableStruct, true, TestErrorNone, true)
+
+		strategy := newComparisonStrategy([]NamedProvider{
+			&namedProvider{
+				name:            "test-provider1",
+				FeatureProvider: provider1,
+			},
+			&namedProvider{
+				name:            "test-provider2",
+				FeatureProvider: provider2,
+			},
+		}, fallback, nil)
+
+		var result of.GenericResolutionDetail[FlagTypes]
+		assert.NotPanics(t, func() {
+			result = strategy(t.Context(), testFlag, defaultVal, of.FlattenedContext{})
+		})
+		assert.Equal(t, successVal, result.Value)
+		assert.NoError(t, result.Error())
+		assert.Equal(t, ReasonAggregatedFallback, result.Reason)
+		assert.Equal(t, "fallback", result.FlagMetadata[MetadataSuccessfulProviderName])
+		assert.True(t, result.FlagMetadata[MetadataFallbackUsed].(bool))
+	})
+
+	t.Run("dynamically uncomparable struct default returns ErrAggregationNotAllowed", func(t *testing.T) {
+		type envelope struct {
+			Payload any
+		}
+		uncomparableDefault := envelope{Payload: map[string]any{"k": "v"}}
+
+		ctrl := gomock.NewController(t)
+		fallback := of.NewMockFeatureProvider(ctrl)
+		provider1 := of.NewMockFeatureProvider(ctrl)
+		provider2 := of.NewMockFeatureProvider(ctrl)
+
+		strategy := newComparisonStrategy([]NamedProvider{
+			&namedProvider{
+				name:            "test-provider1",
+				FeatureProvider: provider1,
+			},
+			&namedProvider{
+				name:            "test-provider2",
+				FeatureProvider: provider2,
+			},
+		}, fallback, nil)
+
+		var result of.GenericResolutionDetail[FlagTypes]
+		assert.NotPanics(t, func() {
+			result = strategy(t.Context(), testFlag, uncomparableDefault, of.FlattenedContext{})
+		})
+		assert.Equal(t, uncomparableDefault, result.Value)
+		assert.Equal(t, of.ErrorReason, result.Reason)
+		assert.Equal(t, of.NewGeneralResolutionError(ErrAggregationNotAllowed.Error()), result.ResolutionError)
+		assert.False(t, result.FlagMetadata[MetadataFallbackUsed].(bool))
+	})
+
+	t.Run("uncomparable default returns ErrAggregationNotAllowed on every evaluation", func(t *testing.T) {
+		uncomparableDefault := map[string]any{"k": "v"}
+
+		// Without a custom comparator the evaluation is rejected before any
+		// provider is called. The providers are configured anyway, so that an
+		// evaluation which does reach them yields the fallback result.
+		ctrl := gomock.NewController(t)
+		fallback := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(fallback, map[string]any{"k": "fallback"}, true, TestErrorNone, true)
+		provider1 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider1, map[string]any{"k": "one"}, true, TestErrorNone, true)
+		provider2 := of.NewMockFeatureProvider(ctrl)
+		configureComparisonProvider(provider2, map[string]any{"k": "two"}, true, TestErrorNone, true)
+
+		strategy := newComparisonStrategy([]NamedProvider{
+			&namedProvider{
+				name:            "test-provider1",
+				FeatureProvider: provider1,
+			},
+			&namedProvider{
+				name:            "test-provider2",
+				FeatureProvider: provider2,
+			},
+		}, fallback, nil)
+
+		for i := range 2 {
+			result := strategy(t.Context(), testFlag, uncomparableDefault, of.FlattenedContext{})
+			assert.Equal(t, uncomparableDefault, result.Value, "evaluation %d", i+1)
+			assert.Equal(t, of.ErrorReason, result.Reason, "evaluation %d", i+1)
+			assert.Equal(t, of.NewGeneralResolutionError(ErrAggregationNotAllowed.Error()), result.ResolutionError, "evaluation %d", i+1)
+			assert.False(t, result.FlagMetadata[MetadataFallbackUsed].(bool), "evaluation %d", i+1)
+		}
+	})
+}
+
+func Test_defaultComparator_UncomparableValues(t *testing.T) {
+	type envelope struct {
+		Payload any
+	}
+
+	assert.NotPanics(t, func() {
+		assert.False(t, defaultComparator([]any{struct{ Name string }{Name: "a"}, map[string]any{"Name": "a"}}))
+		assert.False(t, defaultComparator([]any{struct{ Name string }{Name: "a"}, []string{"a"}}))
+		assert.False(t, defaultComparator([]any{envelope{Payload: []int{1}}, envelope{Payload: []int{1}}}))
+		assert.False(t, defaultComparator([]any{envelope{Payload: 1}, envelope{Payload: []int{1}}}))
+		assert.True(t, defaultComparator([]any{envelope{Payload: "ok"}, envelope{Payload: "ok"}}))
+		assert.True(t, defaultComparator([]any{envelope{Payload: nil}, envelope{Payload: nil}}))
+	})
 }
 
 func configureBlockedNotFoundProvider(provider *of.MockFeatureProvider, release <-chan struct{}) {
@@ -817,4 +966,58 @@ func Test_ComparisonStrategy_NotFoundSendersDoNotOutliveEvaluation(t *testing.T)
 	assert.Equal(t, false, result.Value)
 	assert.Equal(t, of.ErrorReason, result.Reason)
 	assert.True(t, result.FlagMetadata[MetadataIsDefaultValue].(bool))
+}
+
+func Test_ComparisonStrategy_CancelsProviderContextOnReturn(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	fallback := of.NewMockFeatureProvider(ctrl)
+
+	var mu sync.Mutex
+	var providerCtxs []context.Context
+	configure := func(provider *of.MockFeatureProvider) {
+		provider.EXPECT().Metadata().Return(of.Metadata{Name: "mock provider"}).MaxTimes(1)
+		provider.EXPECT().BooleanEvaluation(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(c context.Context, flag string, defaultVal bool, evalCtx of.FlattenedContext) of.BoolResolutionDetail {
+			mu.Lock()
+			providerCtxs = append(providerCtxs, c)
+			mu.Unlock()
+			return of.BoolResolutionDetail{
+				Value: true,
+				ProviderResolutionDetail: of.ProviderResolutionDetail{
+					Reason:       of.StaticReason,
+					Variant:      "on",
+					FlagMetadata: make(of.FlagMetadata),
+				},
+			}
+		}).Times(1)
+	}
+
+	provider1 := of.NewMockFeatureProvider(ctrl)
+	configure(provider1)
+	provider2 := of.NewMockFeatureProvider(ctrl)
+	configure(provider2)
+
+	strategy := newComparisonStrategy([]NamedProvider{
+		&namedProvider{
+			name:            "test-provider1",
+			FeatureProvider: provider1,
+		},
+		&namedProvider{
+			name:            "test-provider2",
+			FeatureProvider: provider2,
+		},
+	}, fallback, nil)
+
+	// a cancellable parent that outlives the evaluation, such as an application-wide context
+	parent := t.Context()
+
+	result := strategy(parent, testFlag, false, of.FlattenedContext{})
+	assert.Equal(t, true, result.Value)
+	assert.Equal(t, ReasonAggregated, result.Reason)
+
+	assert.NoError(t, parent.Err())
+	assert.Len(t, providerCtxs, 2)
+	for _, c := range providerCtxs {
+		// a context that is never cancelled stays registered on the parent until the parent ends
+		assert.ErrorIs(t, c.Err(), context.Canceled, "provider context should be cancelled once the evaluation returns")
+	}
 }
