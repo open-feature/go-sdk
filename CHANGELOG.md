@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.20.2](https://github.com/open-feature/go-sdk/compare/v1.20.1...v1.20.2) (2026-12-12)
+
+
+### 🐛 Bug Fixes
+
+* **multi:** resolve the default comparator per evaluation in StrategyComparison ([#678](https://github.com/open-feature/go-sdk/issues/678)) ([da63c39](https://github.com/open-feature/go-sdk/commit/da63c396242750c4f0cc37a5f543022520556076))
+* send PROVIDER_FATAL to error handlers registered in the fatal state ([#680](https://github.com/open-feature/go-sdk/issues/680)) ([d1bc7a5](https://github.com/open-feature/go-sdk/commit/d1bc7a571c54b209f7d07c276b9c33746b518cac)), closes [#676](https://github.com/open-feature/go-sdk/issues/676)
+
+
+### 🧹 Chore
+
+* **deps:** update dependency goreleaser to v2.20.4 ([#681](https://github.com/open-feature/go-sdk/issues/681)) ([23d2777](https://github.com/open-feature/go-sdk/commit/23d2777263745503be49c995ba93ad07846f887d))
+* **deps:** update dependency goreleaser to v2.20.5 ([#686](https://github.com/open-feature/go-sdk/issues/686)) ([03550be](https://github.com/open-feature/go-sdk/commit/03550be1afc46eb0fa8f3448b3e3e6205db19cca))
+* **deps:** update googleapis/release-please-action action to v5.0.1 ([#689](https://github.com/open-feature/go-sdk/issues/689)) ([32cc9f7](https://github.com/open-feature/go-sdk/commit/32cc9f78490356ed4d39c49c63d8dad7c8930283))
+* **deps:** update jdx/mise-action action to v5.6.0 ([#688](https://github.com/open-feature/go-sdk/issues/688)) ([f78e42a](https://github.com/open-feature/go-sdk/commit/f78e42a6dc97356ba670cb82be88d380644e7862))
+
 ## [1.20.1](https://github.com/open-feature/go-sdk/compare/v1.20.0...v1.20.1) (2026-12-05)
 
 
