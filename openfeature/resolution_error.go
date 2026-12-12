@@ -5,7 +5,23 @@ import (
 	"fmt"
 )
 
+// ErrorCode is a standardized identifier describing why a flag evaluation
+// failed. Values correspond to the error codes defined by the OpenFeature
+// specification and are reported alongside a resolution's reason so callers
+// can handle failures programmatically instead of parsing error messages.
 type ErrorCode string
+
+// isValid reports whether c is one of the error codes defined by the
+// OpenFeature specification. Empty or unrecognized values return false.
+func (c ErrorCode) isValid() bool {
+	switch c {
+	case ProviderNotReadyCode, ProviderFatalCode, FlagNotFoundCode, ParseErrorCode,
+		TypeMismatchCode, TargetingKeyMissingCode, InvalidContextCode, GeneralCode:
+		return true
+	default:
+		return false
+	}
+}
 
 const (
 	// ProviderNotReadyCode - the value was resolved before the provider was ready.
@@ -50,20 +66,14 @@ func (r ResolutionError) Unwrap() error {
 //
 // Explanation - The value was resolved before the provider was ready.
 func NewProviderNotReadyResolutionError(msg string) ResolutionError {
-	return ResolutionError{
-		code:    ProviderNotReadyCode,
-		message: msg,
-	}
+	return newResolutionError(ProviderNotReadyCode, msg)
 }
 
 // NewFlagNotFoundResolutionError constructs a resolution error with code FLAG_NOT_FOUND
 //
 // Explanation - The flag could not be found.
 func NewFlagNotFoundResolutionError(msg string) ResolutionError {
-	return ResolutionError{
-		code:    FlagNotFoundCode,
-		message: msg,
-	}
+	return newResolutionError(FlagNotFoundCode, msg)
 }
 
 // NewParseErrorResolutionError constructs a resolution error with code PARSE_ERROR
@@ -77,40 +87,28 @@ func NewParseErrorResolutionError(msg string, errs ...error) ResolutionError {
 //
 // Explanation - The type of the flag value does not match the expected type.
 func NewTypeMismatchResolutionError(msg string) ResolutionError {
-	return ResolutionError{
-		code:    TypeMismatchCode,
-		message: msg,
-	}
+	return newResolutionError(TypeMismatchCode, msg)
 }
 
 // NewTargetingKeyMissingResolutionError constructs a resolution error with code TARGETING_KEY_MISSING
 //
 // Explanation - The provider requires a targeting key and one was not provided in the evaluation context.
 func NewTargetingKeyMissingResolutionError(msg string) ResolutionError {
-	return ResolutionError{
-		code:    TargetingKeyMissingCode,
-		message: msg,
-	}
+	return newResolutionError(TargetingKeyMissingCode, msg)
 }
 
 // NewInvalidContextResolutionError constructs a resolution error with code INVALID_CONTEXT
 //
 // Explanation - The evaluation context does not meet provider requirements.
 func NewInvalidContextResolutionError(msg string) ResolutionError {
-	return ResolutionError{
-		code:    InvalidContextCode,
-		message: msg,
-	}
+	return newResolutionError(InvalidContextCode, msg)
 }
 
 // NewProviderFatalResolutionError constructs a resolution error with code PROVIDER_FATAL
 //
 // Explanation - The provider is in an irrecoverable error state.
 func NewProviderFatalResolutionError(msg string) ResolutionError {
-	return ResolutionError{
-		code:    ProviderFatalCode,
-		message: msg,
-	}
+	return newResolutionError(ProviderFatalCode, msg)
 }
 
 // NewGeneralResolutionError constructs a resolution error with code GENERAL
@@ -118,6 +116,18 @@ func NewProviderFatalResolutionError(msg string) ResolutionError {
 // Explanation - The error was for a reason not enumerated above.
 func NewGeneralResolutionError(msg string, errs ...error) ResolutionError {
 	return newResolutionError(GeneralCode, msg, errs...)
+}
+
+// NewResolutionError constructs a resolution error with the given code.
+// Codes that are not part of the specification are replaced with GENERAL,
+// so providers cannot expose invalid codes to end users.
+// An optional wrapped cause can be supplied so errors.Is/errors.As keep
+// working across conversions.
+func NewResolutionError(code ErrorCode, msg string, errs ...error) ResolutionError {
+	if !code.isValid() {
+		code = GeneralCode
+	}
+	return newResolutionError(code, msg, errs...)
 }
 
 // newResolutionError is a helper to create a ResolutionError with an optional original error.
