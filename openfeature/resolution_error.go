@@ -5,7 +5,23 @@ import (
 	"fmt"
 )
 
+// ErrorCode is a standardized identifier describing why a flag evaluation
+// failed. Values correspond to the error codes defined by the OpenFeature
+// specification and are reported alongside a resolution's reason so callers
+// can handle failures programmatically instead of parsing error messages.
 type ErrorCode string
+
+// isValid reports whether c is one of the error codes defined by the
+// OpenFeature specification. Empty or unrecognized values return false.
+func (c ErrorCode) isValid() bool {
+	switch c {
+	case ProviderNotReadyCode, ProviderFatalCode, FlagNotFoundCode, ParseErrorCode,
+		TypeMismatchCode, TargetingKeyMissingCode, InvalidContextCode, GeneralCode:
+		return true
+	default:
+		return false
+	}
+}
 
 const (
 	// ProviderNotReadyCode - the value was resolved before the provider was ready.
@@ -112,16 +128,6 @@ func NewResolutionError(code ErrorCode, msg string, errs ...error) ResolutionErr
 		code = GeneralCode
 	}
 	return newResolutionError(code, msg, errs...)
-}
-
-func (c ErrorCode) isValid() bool {
-	switch c {
-	case ProviderNotReadyCode, ProviderFatalCode, FlagNotFoundCode, ParseErrorCode,
-		TypeMismatchCode, TargetingKeyMissingCode, InvalidContextCode, GeneralCode:
-		return true
-	default:
-		return false
-	}
 }
 
 // newResolutionError is a helper to create a ResolutionError with an optional original error.
