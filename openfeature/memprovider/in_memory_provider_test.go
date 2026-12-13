@@ -336,6 +336,49 @@ func TestInMemoryProvider_NilContextEvaluatorFunc(t *testing.T) {
 	}
 }
 
+func TestInMemoryProvider_ContextEvaluatorError(t *testing.T) {
+	// The evaluator does not receive the caller's default value, so on failure
+	// it returns no value along with the error. The error must be kept rather
+	// than replaced by TYPE_MISMATCH.
+	evaluator := func(callerFlag InMemoryFlag, flatCtx openfeature.FlattenedContext) (any, openfeature.ProviderResolutionDetail) {
+		return nil, openfeature.ProviderResolutionDetail{
+			ResolutionError: openfeature.NewTargetingKeyMissingResolutionError("targeting key is required"),
+			Reason:          openfeature.ErrorReason,
+		}
+	}
+
+	memoryProvider := NewInMemoryProvider(map[string]InMemoryFlag{
+		"contextFlag": {
+			Key:              "contextFlag",
+			State:            Enabled,
+			DefaultVariant:   "on",
+			Variants:         map[string]any{"on": true},
+			ContextEvaluator: &evaluator,
+		},
+	})
+
+	ctx := t.Context()
+
+	tests := map[string]openfeature.ProviderResolutionDetail{
+		"boolean": memoryProvider.BooleanEvaluation(ctx, "contextFlag", false, nil).ProviderResolutionDetail,
+		"string":  memoryProvider.StringEvaluation(ctx, "contextFlag", "default", nil).ProviderResolutionDetail,
+		"float":   memoryProvider.FloatEvaluation(ctx, "contextFlag", 1.5, nil).ProviderResolutionDetail,
+		"int":     memoryProvider.IntEvaluation(ctx, "contextFlag", 3, nil).ProviderResolutionDetail,
+		"object":  memoryProvider.ObjectEvaluation(ctx, "contextFlag", map[string]any{}, nil).ProviderResolutionDetail,
+	}
+
+	for name, detail := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := detail.ResolutionDetail().ErrorCode; got != openfeature.TargetingKeyMissingCode {
+				t.Errorf("incorrect error code, expected %v, got %v", openfeature.TargetingKeyMissingCode, got)
+			}
+			if detail.Reason != openfeature.ErrorReason {
+				t.Errorf("incorrect reason, expected %v, got %v", openfeature.ErrorReason, detail.Reason)
+			}
+		})
+	}
+}
+
 func TestInMemoryProvider_MissingFlag(t *testing.T) {
 	memoryProvider := NewInMemoryProvider(map[string]InMemoryFlag{})
 
