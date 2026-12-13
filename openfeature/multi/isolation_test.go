@@ -468,6 +468,96 @@ func Test_toProviderResolutionDetail_PreservesWrappedError(t *testing.T) {
 	assert.Equal(t, of.GeneralCode, prd.ResolutionDetail().ErrorCode)
 }
 
+func Test_HookIsolator_EvaluationPreservesWrappedCause(t *testing.T) {
+	t.Run("string", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		provider := of.NewMockFeatureProvider(ctrl)
+		provider.EXPECT().Hooks().Return([]of.Hook{}).MinTimes(1)
+		provider.EXPECT().StringEvaluation(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(of.StringResolutionDetail{
+			Value: "default",
+			ProviderResolutionDetail: of.ProviderResolutionDetail{
+				ResolutionError: of.NewResolutionError(of.GeneralCode, "failed", io.EOF),
+				Reason:          of.ErrorReason,
+			},
+		})
+
+		isolator := isolateProvider(&namedProvider{
+			FeatureProvider: provider,
+			name:            "test-provider",
+		}, nil)
+		result := isolator.StringEvaluation(t.Context(), "test-flag", "default", of.FlattenedContext{"targetingKey": "anon"})
+		require.Error(t, result.Error())
+		assert.ErrorIs(t, result.Error(), io.EOF)
+		assert.Equal(t, of.GeneralCode, result.ResolutionDetail().ErrorCode)
+	})
+
+	t.Run("float", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		provider := of.NewMockFeatureProvider(ctrl)
+		provider.EXPECT().Hooks().Return([]of.Hook{}).MinTimes(1)
+		provider.EXPECT().FloatEvaluation(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(of.FloatResolutionDetail{
+			Value: 1.5,
+			ProviderResolutionDetail: of.ProviderResolutionDetail{
+				ResolutionError: of.NewResolutionError(of.GeneralCode, "failed", io.EOF),
+				Reason:          of.ErrorReason,
+			},
+		})
+
+		isolator := isolateProvider(&namedProvider{
+			FeatureProvider: provider,
+			name:            "test-provider",
+		}, nil)
+		result := isolator.FloatEvaluation(t.Context(), "test-flag", 1.5, of.FlattenedContext{"targetingKey": "anon"})
+		require.Error(t, result.Error())
+		assert.ErrorIs(t, result.Error(), io.EOF)
+		assert.Equal(t, of.GeneralCode, result.ResolutionDetail().ErrorCode)
+	})
+
+	t.Run("int", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		provider := of.NewMockFeatureProvider(ctrl)
+		provider.EXPECT().Hooks().Return([]of.Hook{}).MinTimes(1)
+		provider.EXPECT().IntEvaluation(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(of.IntResolutionDetail{
+			Value: 7,
+			ProviderResolutionDetail: of.ProviderResolutionDetail{
+				ResolutionError: of.NewResolutionError(of.GeneralCode, "failed", io.EOF),
+				Reason:          of.ErrorReason,
+			},
+		})
+
+		isolator := isolateProvider(&namedProvider{
+			FeatureProvider: provider,
+			name:            "test-provider",
+		}, nil)
+		result := isolator.IntEvaluation(t.Context(), "test-flag", 7, of.FlattenedContext{"targetingKey": "anon"})
+		require.Error(t, result.Error())
+		assert.ErrorIs(t, result.Error(), io.EOF)
+		assert.Equal(t, of.GeneralCode, result.ResolutionDetail().ErrorCode)
+	})
+
+	t.Run("object", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		provider := of.NewMockFeatureProvider(ctrl)
+		provider.EXPECT().Hooks().Return([]of.Hook{}).MinTimes(1)
+		provider.EXPECT().ObjectEvaluation(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(of.InterfaceResolutionDetail{
+			Value: map[string]any{"key": "default"},
+			ProviderResolutionDetail: of.ProviderResolutionDetail{
+				ResolutionError: of.NewResolutionError(of.GeneralCode, "failed", io.EOF),
+				Reason:          of.ErrorReason,
+			},
+		})
+
+		isolator := isolateProvider(&namedProvider{
+			FeatureProvider: provider,
+			name:            "test-provider",
+		}, nil)
+		result := isolator.ObjectEvaluation(t.Context(), "test-flag", map[string]any{"key": "default"}, of.FlattenedContext{"targetingKey": "anon"})
+		require.Error(t, result.Error())
+		assert.ErrorIs(t, result.Error(), io.EOF)
+		assert.Equal(t, of.GeneralCode, result.ResolutionDetail().ErrorCode)
+	})
+}
+
 func Test_MultiProvider_FirstMatch_PreservesWrappedError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	provider := of.NewMockFeatureProvider(ctrl)
