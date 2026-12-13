@@ -175,12 +175,16 @@ func (e *eventExecutor) registrationEvent(domain string, providerReference provi
 	}
 
 	var message string
+	var errorCode ErrorCode
 	if state == ReadyState && eventType == ProviderReady {
 		message = "provider is in ready state"
 	} else if state == ErrorState && eventType == ProviderError {
 		message = "provider is in error state"
 	} else if state == FatalState && eventType == ProviderError {
 		message = "provider is in fatal state"
+		// Requirement 5.1.5: PROVIDER_ERROR events carry an error code. Handlers
+		// registered before the failure received PROVIDER_FATAL, so these do too.
+		errorCode = ProviderFatalCode
 	} else if state == StaleState && eventType == ProviderStale {
 		message = "provider is in stale state"
 	}
@@ -192,7 +196,8 @@ func (e *eventExecutor) registrationEvent(domain string, providerReference provi
 	return EventDetails{
 		ProviderName: providerReference.featureProvider.Metadata().Name,
 		ProviderEventDetails: ProviderEventDetails{
-			Message: message,
+			Message:   message,
+			ErrorCode: errorCode,
 		},
 	}, true
 }

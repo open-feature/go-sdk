@@ -78,8 +78,12 @@ func comparisonResolutionError(metadata of.FlagMetadata) of.ResolutionError {
 
 func evaluateComparison[T FlagTypes](providers []NamedProvider, fallbackProvider of.FeatureProvider, comparator Comparator) StrategyFn[T] {
 	return func(ctx context.Context, flag string, defaultValue T, evalCtx of.FlattenedContext) of.GenericResolutionDetail[T] {
-		if comparator == nil {
-			comparator = defaultComparator
+		// Resolved per evaluation: the strategy function is shared by every evaluation, so
+		// assigning the default to the captured comparator would skip the check below on
+		// all later evaluations, and race with concurrent ones.
+		compare := comparator
+		if compare == nil {
+			compare = defaultComparator
 			switch any(defaultValue).(type) {
 			case int8, int16, int32, int64, int, uint8, uint16, uint32, uint64, uint, uintptr, float32, float64, string, bool:
 				break
@@ -193,7 +197,7 @@ func evaluateComparison[T FlagTypes](providers []NamedProvider, fallbackProvider
 		for _, r := range resultValues {
 			resultsForComparison = append(resultsForComparison, r)
 		}
-		if comparator(resultsForComparison) {
+		if compare(resultsForComparison) {
 			metadata[MetadataFallbackUsed] = false
 			metadata[MetadataIsDefaultValue] = false
 			metadata[MetadataComparisonDisagreeingProviders] = []string{}
