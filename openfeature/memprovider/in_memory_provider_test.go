@@ -379,6 +379,27 @@ func TestInMemoryProvider_ContextEvaluatorError(t *testing.T) {
 	}
 }
 
+func TestInMemoryProvider_ObjectEvaluationNilValueTypeMismatch(t *testing.T) {
+	// Without an evaluator error, a nil resolved value is still a TYPE_MISMATCH.
+	memoryProvider := NewInMemoryProvider(map[string]InMemoryFlag{
+		"nilFlag": {
+			Key:            "nilFlag",
+			State:          Enabled,
+			DefaultVariant: "on",
+			Variants:       map[string]any{"on": nil},
+		},
+	})
+
+	evaluation := memoryProvider.ObjectEvaluation(t.Context(), "nilFlag", "default", nil)
+
+	if evaluation.Value != "default" {
+		t.Errorf("expected default value, got %v", evaluation.Value)
+	}
+	if evaluation.ResolutionDetail().ErrorCode != openfeature.TypeMismatchCode {
+		t.Errorf("expected TYPE_MISMATCH, got %q", evaluation.ResolutionDetail().ErrorCode)
+	}
+}
+
 func TestInMemoryProvider_MissingFlag(t *testing.T) {
 	memoryProvider := NewInMemoryProvider(map[string]InMemoryFlag{})
 
