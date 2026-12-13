@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,7 +62,8 @@ func TestRequirement_1_2_1(t *testing.T) {
 	client.AddHooks(mockHook)
 	client.AddHooks(mockHook, mockHook)
 
-	if len(client.hooks) != 3 {
+	clientHooks := client.hooks()
+	if len(clientHooks) != 3 {
 		t.Error("func client.AddHooks didn't append the list of hooks to the client's existing collection of hooks")
 	}
 }
@@ -1131,12 +1133,107 @@ func TestTrack(t *testing.T) {
 				return provider, nil, test.inCtx.api
 			}
 			client := newClient("test-client", resolver, mocks.clientHandlerAPI)
-			client.evaluationContext = test.inCtx.client
+			client.SetEvaluationContext(test.inCtx.client)
 			ctx := WithTransactionContext(t.Context(), test.inCtx.txn)
 
 			// action
 			client.Track(ctx, test.eventName, test.inCtx.invocation, TrackingEventDetails{})
 		})
+	}
+}
+
+// Track reads the client's evaluation context, so it must not race with SetEvaluationContext.
+// Run with -race to detect a regression.
+func TestTrack_ConcurrentWithSetEvaluationContext(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient("test-client", resolver, nil)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 100 {
+			client.SetEvaluationContext(NewTargetlessEvaluationContext(map[string]any{"i": i}))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			client.Track(t.Context(), "example-event", EvaluationContext{}, TrackingEventDetails{})
+		}
+	}()
+	wg.Wait()
+}
+
+// AddHooks must not lose updates when called concurrently.
+// Run with -race to detect a regression.
+func TestAddHooks_Concurrent(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient(defaultDomain, resolver, nil)
+
+	const goroutines = 20
+	var wg sync.WaitGroup
+	for range goroutines {
+		wg.Go(func() {
+			client.AddHooks(UnimplementedHook{})
+		})
+	}
+	wg.Wait()
+
+	if got := len(client.hooks()); got != goroutines {
+		t.Fatalf("concurrent AddHooks lost hooks: got %d, want %d", got, goroutines)
+	}
+}
+
+// AddHooks must be safe to call while flag evaluations run, and each
+// evaluation should observe a consistent hook snapshot.
+// Run with -race to detect a regression.
+func TestAddHooks_ConcurrentWithEvaluation(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient(defaultDomain, resolver, nil)
+
+	const goroutines = 20
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range goroutines {
+			client.AddHooks(UnimplementedHook{})
+		}
+	})
+	wg.Go(func() {
+		for range goroutines {
+			// NoopProvider returns the supplied default value.
+			got, err := client.BooleanValue(t.Context(), "flag", true, EvaluationContext{})
+			if err != nil || !got {
+				t.Errorf("unexpected evaluation result: value=%v err=%v", got, err)
+				return
+			}
+		}
+	})
+	wg.Wait()
+}
+
+// AddHooks with no hooks is a no-op: it must not panic or alter the collection.
+func TestAddHooks_NoArgsIsNoOp(t *testing.T) {
+	resolver := func(_ string) (FeatureProvider, []Hook, EvaluationContext) {
+		return NoopProvider{}, nil, EvaluationContext{}
+	}
+	client := newClient(defaultDomain, resolver, nil)
+
+	client.AddHooks()
+	if got := client.hooks(); len(got) != 0 {
+		t.Fatalf("AddHooks() with no args changed hooks: got %d, want 0", len(got))
+	}
+
+	client.AddHooks(UnimplementedHook{})
+	client.AddHooks()
+	if got := len(client.hooks()); got != 1 {
+		t.Fatalf("AddHooks() with no args changed hooks: got %d, want %d", got, 1)
 	}
 }
 
@@ -1812,11 +1909,168 @@ func TestRequirement_5_3_5(t *testing.T) {
 
 func newClient(domain string, providerBinding providerBindingFn, eventRef clientEvent) *Client {
 	return &Client{
-		domain:            domain,
-		providerBinding:   providerBinding,
-		clientEventing:    eventRef,
-		metadata:          ClientMetadata{domain: domain},
-		hooks:             []Hook{},
-		evaluationContext: EvaluationContext{},
+		domain:          domain,
+		providerBinding: providerBinding,
+		clientEventing:  eventRef,
+		metadata:        ClientMetadata{domain: domain},
 	}
+}
+
+func evaluationParts[T any](details GenericEvaluationDetails[T], err error) (any, EvaluationDetails, error) {
+	return details.Value, details.EvaluationDetails, err
+}
+
+// The evaluation details passed to finally match those returned to the application
+// (4.3.8). An after-hook error returns the default value (4.4.8) and reports abnormal
+// execution in the error code and reason (1.4.7 and 1.4.8).
+func TestRequirement_4_3_8_AfterHookError(t *testing.T) {
+	resolution := ProviderResolutionDetail{
+		Reason: TargetingMatchReason, Variant: "treatment", FlagMetadata: FlagMetadata{"source": "test"},
+	}
+	tests := []struct {
+		name          string
+		defaultValue  any
+		resolvedValue any
+		stub          func(*MockFeatureProvider)
+		evaluate      func(*Client) (any, EvaluationDetails, error)
+	}{
+		{
+			name: "boolean", defaultValue: false, resolvedValue: true,
+			stub: func(p *MockFeatureProvider) {
+				p.EXPECT().BooleanEvaluation(gomock.Any(), "flag", false, gomock.Any()).
+					Return(BoolResolutionDetail{Value: true, ProviderResolutionDetail: resolution})
+			},
+			evaluate: func(c *Client) (any, EvaluationDetails, error) {
+				return evaluationParts(c.BooleanValueDetails(t.Context(), "flag", false, EvaluationContext{}))
+			},
+		},
+		{
+			name: "string", defaultValue: "default", resolvedValue: "resolved",
+			stub: func(p *MockFeatureProvider) {
+				p.EXPECT().StringEvaluation(gomock.Any(), "flag", "default", gomock.Any()).
+					Return(StringResolutionDetail{Value: "resolved", ProviderResolutionDetail: resolution})
+			},
+			evaluate: func(c *Client) (any, EvaluationDetails, error) {
+				return evaluationParts(c.StringValueDetails(t.Context(), "flag", "default", EvaluationContext{}))
+			},
+		},
+		{
+			name: "float", defaultValue: 1.0, resolvedValue: 2.0,
+			stub: func(p *MockFeatureProvider) {
+				p.EXPECT().FloatEvaluation(gomock.Any(), "flag", 1.0, gomock.Any()).
+					Return(FloatResolutionDetail{Value: 2.0, ProviderResolutionDetail: resolution})
+			},
+			evaluate: func(c *Client) (any, EvaluationDetails, error) {
+				return evaluationParts(c.FloatValueDetails(t.Context(), "flag", 1.0, EvaluationContext{}))
+			},
+		},
+		{
+			name: "integer", defaultValue: int64(1), resolvedValue: int64(2),
+			stub: func(p *MockFeatureProvider) {
+				p.EXPECT().IntEvaluation(gomock.Any(), "flag", int64(1), gomock.Any()).
+					Return(IntResolutionDetail{Value: 2, ProviderResolutionDetail: resolution})
+			},
+			evaluate: func(c *Client) (any, EvaluationDetails, error) {
+				return evaluationParts(c.IntValueDetails(t.Context(), "flag", 1, EvaluationContext{}))
+			},
+		},
+		{
+			name: "object", defaultValue: map[string]any{"default": true}, resolvedValue: map[string]any{"resolved": true},
+			stub: func(p *MockFeatureProvider) {
+				p.EXPECT().ObjectEvaluation(gomock.Any(), "flag", map[string]any{"default": true}, gomock.Any()).
+					Return(InterfaceResolutionDetail{Value: map[string]any{"resolved": true}, ProviderResolutionDetail: resolution})
+			},
+			evaluate: func(c *Client) (any, EvaluationDetails, error) {
+				return evaluationParts(c.ObjectValueDetails(t.Context(), "flag", map[string]any{"default": true}, EvaluationContext{}))
+			},
+		},
+	}
+	for _, tc := range tests {
+		for _, fail := range []bool{true, false} {
+			name := tc.name + "/success"
+			if fail {
+				name = tc.name + "/after-error"
+			}
+			t.Run(name, func(t *testing.T) {
+				m := hydratedMocksForClientTests(t, 1)
+				tc.stub(m.providerAPI)
+				hook := NewMockHook(gomock.NewController(t))
+				client := &Client{providerBinding: m.providerBinding, clientEventing: m.clientHandlerAPI}
+				client.AddHooks(hook)
+				hook.EXPECT().Before(gomock.Any(), gomock.Any(), gomock.Any())
+				var hookErr error
+				if fail {
+					hookErr = errors.New("application validation failed")
+				}
+				after := hook.EXPECT().After(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(hookErr)
+				if fail {
+					after = hook.EXPECT().Error(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+						Do(func(_ context.Context, _ HookContext, err error, _ HookHints) { assert.ErrorIs(t, err, hookErr) }).After(after)
+				}
+				var final InterfaceEvaluationDetails
+				hook.EXPECT().Finally(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+					Do(func(_ context.Context, _ HookContext, details InterfaceEvaluationDetails, _ HookHints) {
+						final = details
+					}).After(after)
+				value, details, err := tc.evaluate(client)
+				if fail {
+					require.ErrorIs(t, err, hookErr)
+					assert.Equal(t, tc.defaultValue, value)
+					assert.Equal(t, ErrorReason, details.Reason)
+					assert.Equal(t, GeneralCode, details.ErrorCode)
+					assert.NotEmpty(t, details.ErrorMessage)
+					// an unsuccessful evaluation reports no variant; it must not stay stale on either side
+					assert.Empty(t, details.Variant)
+					assert.Empty(t, final.Variant)
+				} else {
+					require.NoError(t, err)
+					assert.Equal(t, tc.resolvedValue, value)
+					assert.Equal(t, TargetingMatchReason, details.Reason)
+					assert.Empty(t, details.ErrorCode)
+					// the provider's variant is kept on success
+					assert.Equal(t, "treatment", details.Variant)
+				}
+				assert.Equal(t, value, final.Value)
+				assert.Equal(t, details, final.EvaluationDetails)
+			})
+		}
+	}
+}
+
+// A type mismatch is abnormal execution: error code TYPE_MISMATCH and reason ERROR are reported,
+// the default value is returned, the error hook runs, the after hook does not, and the evaluation
+// details passed to finally match those returned to the application author (4.3.8, 1.4.7, 1.4.8).
+func TestRequirement_4_3_8_TypeMismatch(t *testing.T) {
+	m := hydratedMocksForClientTests(t, 1)
+	resolution := ProviderResolutionDetail{
+		Reason:          TargetingMatchReason,
+		Variant:         "treatment",
+		FlagMetadata:    FlagMetadata{"source": "test"},
+		ResolutionError: NewTypeMismatchResolutionError("provider value has wrong type"),
+	}
+	m.providerAPI.EXPECT().BooleanEvaluation(gomock.Any(), "flag", false, gomock.Any()).
+		Return(BoolResolutionDetail{Value: true, ProviderResolutionDetail: resolution})
+
+	hook := NewMockHook(gomock.NewController(t))
+	client := &Client{providerBinding: m.providerBinding, clientEventing: m.clientHandlerAPI}
+	client.AddHooks(hook)
+
+	hook.EXPECT().Before(gomock.Any(), gomock.Any(), gomock.Any())
+	// the after stage must not run on an unsuccessful evaluation; no After expectation is registered
+	errHook := hook.EXPECT().Error(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any())
+	var final InterfaceEvaluationDetails
+	hook.EXPECT().Finally(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Do(func(_ context.Context, _ HookContext, details InterfaceEvaluationDetails, _ HookHints) {
+			final = details
+		}).After(errHook)
+
+	value, details, err := evaluationParts(client.BooleanValueDetails(t.Context(), "flag", false, EvaluationContext{}))
+
+	require.Error(t, err)
+	assert.Equal(t, false, value)
+	assert.Equal(t, ErrorReason, details.Reason)
+	assert.Equal(t, TypeMismatchCode, details.ErrorCode)
+	assert.NotEmpty(t, details.ErrorMessage)
+	assert.Equal(t, value, final.Value)
+	assert.Equal(t, details, final.EvaluationDetails)
 }
