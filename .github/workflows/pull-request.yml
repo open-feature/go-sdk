@@ -10,7 +10,7 @@ on:
 
 jobs:
   pr-checks:
-    uses: open-feature/.github/.github/workflows/pr-checks.yml@be4e5ca34d84915a6a7b0fd7588c2fd115324445 # main
+    uses: open-feature/.github/.github/workflows/pr-checks.yml@ce08d12fe76df42671d9fe1c4ef973c6f9ca71ec # main
     permissions:
       pull-requests: write
 
