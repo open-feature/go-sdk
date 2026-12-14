@@ -97,6 +97,8 @@ func eventMetadataValueFromAny(value any) (EventMetadataValue, error) {
 		return EventMetadataNumber(v), nil
 	case uint64:
 		return EventMetadataNumber(v), nil
+	case uintptr:
+		return EventMetadataNumber(v), nil
 	case float32:
 		return EventMetadataNumber(v), nil
 	case float64:

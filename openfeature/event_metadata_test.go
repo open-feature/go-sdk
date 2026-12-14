@@ -20,6 +20,7 @@ func TestEventMetadataFromMapAcceptsSpecTypes(t *testing.T) {
 		"uint16":  uint16(8),
 		"uint32":  uint32(9),
 		"uint64":  uint64(10),
+		"uintptr": uintptr(11),
 		"float32": float32(1.5),
 		"float64": 2.5,
 	})
@@ -40,6 +41,7 @@ func TestEventMetadataFromMapAcceptsSpecTypes(t *testing.T) {
 		"uint16":  NewEventMetadataNumber(8),
 		"uint32":  NewEventMetadataNumber(9),
 		"uint64":  NewEventMetadataNumber(10),
+		"uintptr": NewEventMetadataNumber(11),
 		"float32": NewEventMetadataNumber(1.5),
 		"float64": NewEventMetadataNumber(2.5),
 	}
