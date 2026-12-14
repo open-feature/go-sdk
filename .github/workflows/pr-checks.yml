@@ -78,6 +78,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: open-feature/.github/actions/ci-gate@14531b1872534e0e749d0822044e2524971a5e8d # ci/ci-gate-action (repin after open-feature/.github#76)
+      - uses: open-feature/.github/actions/ci-gate@b33c8738c78692079b75667967be1e30f0572727 # ci/ci-gate-action (repin after open-feature/.github#76)
         with:
           needs-json: ${{ toJSON(needs) }}
