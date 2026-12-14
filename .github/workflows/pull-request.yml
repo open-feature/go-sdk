@@ -9,8 +9,8 @@ on:
       - reopened
 
 jobs:
-  lint-pr:
-    uses: open-feature/.github/.github/workflows/lint-pr.yml@58bb286f2292a218acc71541d0b8a4a0234049ca # main
+  pr-checks:
+    uses: open-feature/.github/.github/workflows/pr-checks.yml@ce08d12fe76df42671d9fe1c4ef973c6f9ca71ec # main
     permissions:
       pull-requests: write
 
