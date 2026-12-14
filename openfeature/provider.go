@@ -118,7 +118,7 @@ type EventType string
 type ProviderEventDetails struct {
 	Message       string
 	FlagChanges   []string
-	EventMetadata map[string]any
+	EventMetadata EventMetadata
 	ErrorCode     ErrorCode
 }
 
