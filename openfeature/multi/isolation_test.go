@@ -463,3 +463,58 @@ func Test_HookIsolator_PreservesSuccessReason(t *testing.T) {
 	assert.Equal(t, "variant-a", result.Variant)
 	assert.Equal(t, of.FlagMetadata{"key": "value"}, result.FlagMetadata)
 }
+
+// contextHook returns a fixed evaluation context from Before and records the
+// evaluation context it was given.
+type contextHook struct {
+	of.UnimplementedHook
+	result of.EvaluationContext
+	seen   *of.EvaluationContext
+}
+
+func (h contextHook) Before(_ context.Context, hookContext of.HookContext, _ of.HookHints) (*of.EvaluationContext, error) {
+	*h.seen = hookContext.EvaluationContext()
+	return &h.result, nil
+}
+
+// envEchoProvider resolves every string flag to the "env" attribute it receives.
+type envEchoProvider struct {
+	of.NoopProvider
+}
+
+func (envEchoProvider) StringEvaluation(_ context.Context, _ string, defaultValue string, flatCtx of.FlattenedContext) of.StringResolutionDetail {
+	value, ok := flatCtx["env"].(string)
+	if !ok {
+		value = defaultValue
+	}
+	return of.StringResolutionDetail{Value: value}
+}
+
+func Test_HookIsolator_BeforeHookContextTakesPrecedence(t *testing.T) {
+	var seenByFirst, seenBySecond of.EvaluationContext
+	first := contextHook{
+		result: of.NewTargetlessEvaluationContext(map[string]any{"env": "first-hook", "first": true}),
+		seen:   &seenByFirst,
+	}
+	second := contextHook{
+		result: of.NewTargetlessEvaluationContext(map[string]any{"env": "second-hook"}),
+		seen:   &seenBySecond,
+	}
+
+	mp, err := NewProvider(StrategyFirstMatch, WithProvider("echo", envEchoProvider{}, first, second))
+	require.NoError(t, err)
+
+	api := isolated.NewAPI()
+	require.NoError(t, api.SetProviderAndWait(t.Context(), mp))
+	t.Cleanup(func() { assert.NoError(t, api.Shutdown(context.WithoutCancel(t.Context()))) })
+
+	value, err := api.NewClient().StringValue(t.Context(), "flag", "default",
+		of.NewEvaluationContext("user", map[string]any{"env": "invocation"}))
+	require.NoError(t, err)
+
+	assert.Equal(t, "invocation", seenByFirst.Attribute("env"))
+	assert.Equal(t, "first-hook", seenBySecond.Attribute("env"), "second hook should see the first hook's context")
+	assert.Equal(t, true, seenBySecond.Attribute("first"), "second hook should see the first hook's context")
+	assert.Equal(t, "user", seenBySecond.TargetingKey())
+	assert.Equal(t, "second-hook", value, "the latest before hook's context should take precedence")
+}
