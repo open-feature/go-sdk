@@ -1,0 +1,221 @@
+package openfeature
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+)
+
+type domainTestProvider struct {
+	FeatureProvider
+	mu             sync.Mutex
+	name           string
+	domainScoped   bool
+	initDomains    []string
+	initCtxCalls   int
+	initLegacyCall int
+	initErr        error
+}
+
+func (p *domainTestProvider) Metadata() Metadata {
+	return Metadata{Name: p.name}
+}
+
+func (p *domainTestProvider) IsDomainScoped() bool {
+	return p.domainScoped
+}
+
+func (p *domainTestProvider) Init(_ EvaluationContext) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.initLegacyCall++
+	return p.initErr
+}
+
+func (p *domainTestProvider) Shutdown() {}
+
+func (p *domainTestProvider) InitWithContext(_ context.Context, _ EvaluationContext) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.initCtxCalls++
+	return p.initErr
+}
+
+func (p *domainTestProvider) ShutdownWithContext(_ context.Context) error {
+	return nil
+}
+
+func (p *domainTestProvider) InitWithDomain(ctx context.Context, _ EvaluationContext, domain string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.initDomains = append(p.initDomains, domain)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return p.initErr
+}
+
+func (p *domainTestProvider) domains() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, len(p.initDomains))
+	copy(out, p.initDomains)
+	return out
+}
+
+func resetProviderBindingsForTest(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		providerBindingsMu.Lock()
+		providerBindings = make(map[uintptr]*providerBindingEntry)
+		providerBindingsMu.Unlock()
+	})
+}
+
+func TestDomainAwareStateHandler_ReceivesBoundDomain(t *testing.T) {
+	installIsolatedAPI(t)
+	resetProviderBindingsForTest(t)
+
+	defaultProv := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "default-domain-aware"}
+	namedProv := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "named-domain-aware"}
+
+	if err := SetProviderWithContextAndWait(t.Context(), defaultProv); err != nil {
+		t.Fatalf("SetProviderWithContextAndWait: %v", err)
+	}
+	if err := SetNamedProviderWithContextAndWait(t.Context(), "billing", namedProv); err != nil {
+		t.Fatalf("SetNamedProviderWithContextAndWait: %v", err)
+	}
+
+	if got := defaultProv.domains(); len(got) != 1 || got[0] != "" {
+		t.Errorf("default provider InitWithDomain domains = %v, want [\"\"]", got)
+	}
+	if got := namedProv.domains(); len(got) != 1 || got[0] != "billing" {
+		t.Errorf("named provider InitWithDomain domains = %v, want [\"billing\"]", got)
+	}
+	if defaultProv.initCtxCalls != 0 || defaultProv.initLegacyCall != 0 {
+		t.Errorf("expected InitWithDomain precedence, got initCtxCalls=%d initLegacyCall=%d", defaultProv.initCtxCalls, defaultProv.initLegacyCall)
+	}
+}
+
+func TestDomainAwareStateHandler_ErrorHandling(t *testing.T) {
+	t.Run("ProviderInitError propagates code and message", func(t *testing.T) {
+		p := &domainTestProvider{
+			FeatureProvider: NoopProvider{},
+			name:            "init-err-provider",
+			initErr: &ProviderInitError{
+				ErrorCode: ProviderFatalCode,
+				Message:   "bad config",
+			},
+		}
+		ev, err := initializerWithContextAndDomain(t.Context(), p, EvaluationContext{}, "auth")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if ev.EventType != ProviderError || ev.ErrorCode != ProviderFatalCode || ev.Message != "bad config" {
+			t.Errorf("unexpected event: %+v", ev)
+		}
+	})
+
+	t.Run("cancelled context maps to cancelled message", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		p := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "cancel-provider"}
+		ev, err := initializerWithContextAndDomain(ctx, p, EvaluationContext{}, "auth")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if ev.EventType != ProviderError || ev.Message != "Provider initialization cancelled" {
+			t.Errorf("unexpected event: %+v", ev)
+		}
+	})
+}
+
+func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
+	resetProviderBindingsForTest(t)
+
+	t.Run("rejects binding same instance to second named domain", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		p := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "scoped", domainScoped: true}
+
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-a")); err != nil {
+			t.Fatalf("SetProviderAndWait domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-b")); err == nil {
+			t.Fatal("expected error binding domain-scoped provider to second domain, got nil")
+		}
+		// Must also reject binding to the default domain while bound to domain-a.
+		if err := instance.SetProviderAndWait(t.Context(), p); err == nil {
+			t.Fatal("expected error binding domain-scoped provider to default domain, got nil")
+		}
+		// Existing domain-a binding must remain intact, and domain-b must remain unbound.
+		if meta := instance.getDomainProviderMetadata("domain-a"); meta.Name != "scoped" {
+			t.Errorf("domain-a metadata = %q, want %q", meta.Name, "scoped")
+		}
+		if meta := instance.getDomainProviderMetadata("domain-b"); meta.Name != (NoopProvider{}).Metadata().Name {
+			t.Errorf("domain-b metadata = %q, want %q", meta.Name, (NoopProvider{}).Metadata().Name)
+		}
+	})
+
+	t.Run("rejects binding default-bound instance to named domain", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		p := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "scoped-default", domainScoped: true}
+
+		if err := instance.SetProviderAndWait(t.Context(), p); err != nil {
+			t.Fatalf("SetProviderAndWait default: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-a")); err == nil {
+			t.Fatal("expected error binding default-bound domain-scoped provider to domain-a, got nil")
+		}
+	})
+
+	t.Run("allows re-registering to same domain and re-binding after replacement or shutdown", func(t *testing.T) {
+		instance := newAPI()
+
+		p := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "rebindable", domainScoped: true}
+
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-a")); err != nil {
+			t.Fatalf("initial bind: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-a")); err != nil {
+			t.Fatalf("same-domain re-register: %v", err)
+		}
+
+		replacement := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "other"}
+		if err := instance.SetProviderAndWait(t.Context(), replacement, WithDomain("domain-a")); err != nil {
+			t.Fatalf("replace domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-b")); err != nil {
+			t.Fatalf("bind released provider to domain-b: %v", err)
+		}
+
+		if err := instance.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		instance2 := newAPI()
+		t.Cleanup(func() { _ = instance2.Shutdown(t.Context()) })
+		if err := instance2.SetProviderAndWait(t.Context(), p, WithDomain("domain-c")); err != nil {
+			t.Fatalf("bind after shutdown: %v", err)
+		}
+	})
+
+	t.Run("non-domain-scoped provider allows multiple domains on same API", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		p := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "shared", domainScoped: false}
+
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-a")); err != nil {
+			t.Fatalf("domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), p, WithDomain("domain-b")); err != nil {
+			t.Fatalf("domain-b: %v", err)
+		}
+	})
+}

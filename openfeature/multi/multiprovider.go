@@ -114,6 +114,8 @@ var (
 	_ of.FeatureProvider          = (*Provider)(nil)
 	_ of.EventHandler             = (*Provider)(nil)
 	_ of.ContextAwareStateHandler = (*Provider)(nil)
+	_ of.DomainAwareStateHandler  = (*Provider)(nil)
+	_ of.DomainScopedProvider     = (*Provider)(nil)
 	_ of.Tracker                  = (*Provider)(nil)
 	_ NamedProvider               = (*namedProvider)(nil)
 )
@@ -354,12 +356,28 @@ func (p *Provider) Init(evalCtx of.EvaluationContext) error {
 	return p.InitWithContext(context.Background(), evalCtx)
 }
 
+// IsDomainScoped reports whether any inner provider declares itself domain-scoped.
+func (p *Provider) IsDomainScoped() bool {
+	for _, provider := range p.providers {
+		if scoped, ok := tryAs[of.DomainScopedProvider](provider); ok && scoped.IsDomainScoped() {
+			return true
+		}
+	}
+	return false
+}
+
 // InitWithContext will run the initialize method for all internal [of.FeatureProvider] instances and aggregate any errors.
 //
 // A failed initialization leaves the provider in ERROR and keeps the inner providers and the event
 // forwarder running: per the spec a provider in ERROR can still recover (§1.7, 5.3.2), and the SDK
 // calls Shutdown regardless of state (1.6.1), so all cleanup belongs there.
 func (p *Provider) InitWithContext(ctx context.Context, evalCtx of.EvaluationContext) error {
+	return p.InitWithDomain(ctx, evalCtx, "")
+}
+
+// InitWithDomain initializes all internal [of.FeatureProvider] instances, forwarding domain
+// to any inner provider implementing [of.DomainAwareStateHandler].
+func (p *Provider) InitWithDomain(ctx context.Context, evalCtx of.EvaluationContext, domain string) error {
 	if err := p.lockLifecycle(ctx); err != nil {
 		return err
 	}
@@ -401,14 +419,23 @@ func (p *Provider) InitWithContext(ctx context.Context, evalCtx of.EvaluationCon
 				l.LogAttrs(ctx, slog.LevelDebug, "detected EventHandler implementation")
 				handlers <- namedEventHandler{eventer, name}
 			}
-			if stateHandle, ok := tryAs[of.StateHandler](prov); ok {
-				var err error
+			var (
+				hasStateInit bool
+				err          error
+			)
+			if domainHandle, ok := tryAs[of.DomainAwareStateHandler](prov); ok {
+				hasStateInit = true
+				err = domainHandle.InitWithDomain(ctx, evalCtx, domain)
+			} else if stateHandle, ok := tryAs[of.StateHandler](prov); ok {
+				hasStateInit = true
 				if contextAwareHandle, ok := stateHandle.(of.ContextAwareStateHandler); ok {
 					err = contextAwareHandle.InitWithContext(ctx, evalCtx)
 				} else {
 					err = stateHandle.Init(evalCtx)
 				}
+			}
 
+			if hasStateInit {
 				if err != nil {
 					l.LogAttrs(ctx, slog.LevelError, "initialization failed", slog.Any("error", err))
 					p.updateProviderState(name, stateFromInitError(err))
