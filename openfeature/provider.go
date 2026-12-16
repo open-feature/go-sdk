@@ -86,6 +86,22 @@ type ContextAwareStateHandler interface {
 	ShutdownWithContext(ctx context.Context) error
 }
 
+// DomainAwareStateHandler is an optional interface that a FeatureProvider can implement
+// to receive the bound domain during initialization.
+// If a provider implements this interface, InitWithDomain will be called instead of
+// InitWithContext or Init, with domain set to "" for the default provider.
+type DomainAwareStateHandler interface {
+	InitWithDomain(ctx context.Context, evaluationContext EvaluationContext, domain string) error
+}
+
+// DomainScopedProvider is an optional interface that a FeatureProvider can implement
+// to declare itself domain-scoped.
+// When IsDomainScoped returns true, the API enforces that the provider instance is bound
+// to at most one domain at a time and rejects attempts to bind it to another domain.
+type DomainScopedProvider interface {
+	IsDomainScoped() bool
+}
+
 // Tracker is the contract for tracking
 // FeatureProvider can opt in for this behavior by implementing the interface
 type Tracker interface {
