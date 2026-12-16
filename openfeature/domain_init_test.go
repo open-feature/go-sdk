@@ -218,4 +218,88 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 			t.Fatalf("domain-b: %v", err)
 		}
 	})
+
+	t.Run("rejects domain-scoped provider without trackable pointer identity", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		valueProv := domainValueScopedProvider{initDomains: &[]string{}}
+		err := instance.SetProviderAndWait(t.Context(), valueProv, WithDomain("domain-a"))
+		if err == nil {
+			t.Fatal("expected error registering value-type DomainScopedProvider")
+		}
+		if len(*valueProv.initDomains) != 0 {
+			t.Errorf("InitWithDomain should not be called when binding is rejected, got %v", *valueProv.initDomains)
+		}
+
+		zeroSizeProv := &domainZeroSizeScopedProvider{}
+		if err := instance.SetProviderAndWait(t.Context(), zeroSizeProv, WithDomain("domain-a")); err == nil {
+			t.Fatal("expected error registering zero-size pointer DomainScopedProvider")
+		}
+
+		// Unscoped value providers remain supported.
+		if err := instance.SetProviderAndWait(t.Context(), NoopProvider{}, WithDomain("domain-a")); err != nil {
+			t.Fatalf("expected unscoped value provider to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("tracks wrapped inner domain-scoped providers across wrappers and releases them", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		inner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "shared-inner", domainScoped: true}
+		w1 := &domainWrapperProvider{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner}}
+		w2 := &domainWrapperProvider{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner}}
+
+		if err := instance.SetProviderAndWait(t.Context(), w1, WithDomain("domain-a")); err != nil {
+			t.Fatalf("bind w1 to domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), w2, WithDomain("domain-b")); err == nil {
+			t.Fatal("expected error binding distinct wrapper with same inner scoped provider to domain-b")
+		}
+		// Replacing w1 on domain-a releases inner, allowing w2 to bind domain-b.
+		if err := instance.SetProviderAndWait(t.Context(), &domainTestProvider{FeatureProvider: NoopProvider{}, name: "other"}, WithDomain("domain-a")); err != nil {
+			t.Fatalf("replace domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), w2, WithDomain("domain-b")); err != nil {
+			t.Fatalf("bind w2 to domain-b after release: %v", err)
+		}
+		if err := instance.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), w1, WithDomain("domain-c")); err != nil {
+			t.Fatalf("bind w1 after Shutdown: %v", err)
+		}
+	})
+}
+
+type domainValueScopedProvider struct {
+	NoopProvider
+	initDomains *[]string
+}
+
+func (domainValueScopedProvider) IsDomainScoped() bool {
+	return true
+}
+
+func (p domainValueScopedProvider) InitWithDomain(_ context.Context, _ EvaluationContext, domain string) error {
+	*p.initDomains = append(*p.initDomains, domain)
+	return nil
+}
+
+type domainZeroSizeScopedProvider struct {
+	NoopProvider
+}
+
+func (*domainZeroSizeScopedProvider) IsDomainScoped() bool {
+	return true
+}
+
+type domainWrapperProvider struct {
+	FeatureProvider
+	inners []FeatureProvider
+}
+
+func (w *domainWrapperProvider) InnerProviders() []FeatureProvider {
+	return w.inners
 }

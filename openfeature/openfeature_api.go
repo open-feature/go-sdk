@@ -59,49 +59,90 @@ func isDomainScoped(provider FeatureProvider) bool {
 	return ok && scoped.IsDomainScoped()
 }
 
-// bindProvider registers provider as bound to apiInst and domain. Returns an error if the provider
-// is already bound to a different API instance (spec 1.8.4) or if a domain-scoped provider is
-// already bound to a different domain (spec 1.1.8.1 / 2.4.3). Must be called with apiInst.mu write-locked.
+type bindingTarget struct {
+	key      uintptr
+	provider FeatureProvider
+}
+
+// collectProviders returns root along with any nested providers exposed via InnerProviders(),
+// preventing infinite traversal cycles on pointer identities.
+func collectProviders(root FeatureProvider) []FeatureProvider {
+	if root == nil {
+		return nil
+	}
+	queue := []FeatureProvider{root}
+	seenKeys := make(map[uintptr]struct{})
+	result := make([]FeatureProvider, 0, 1)
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == nil {
+			continue
+		}
+		if key, ok := providerBindingKey(cur); ok {
+			if _, seen := seenKeys[key]; seen {
+				continue
+			}
+			seenKeys[key] = struct{}{}
+		}
+		result = append(result, cur)
+		if container, ok := cur.(interface{ InnerProviders() []FeatureProvider }); ok {
+			queue = append(queue, container.InnerProviders()...)
+		}
+	}
+	return result
+}
+
+// bindProvider registers provider (and any wrapped inner providers) as bound to apiInst and domain.
+// Returns an error if any tracked provider is already bound to a different API instance (spec 1.8.4),
+// if a domain-scoped provider is already bound to a different domain (spec 1.1.8.1 / 2.4.3), or if a
+// domain-scoped provider lacks trackable pointer identity. Must be called with apiInst.mu write-locked.
 func bindProvider(provider FeatureProvider, apiInst *EvaluationAPI, domain string) error {
-	key, ok := providerBindingKey(provider)
-	if !ok {
+	providers := collectProviders(provider)
+	targets := make([]bindingTarget, 0, len(providers))
+
+	for _, p := range providers {
+		key, ok := providerBindingKey(p)
+		if !ok {
+			if isDomainScoped(p) {
+				return fmt.Errorf(
+					"domain-scoped provider %q must be a pointer to a non-zero-sized type so its binding identity can be tracked",
+					p.Metadata().Name,
+				)
+			}
+			continue
+		}
+		targets = append(targets, bindingTarget{key: key, provider: p})
+	}
+
+	if len(targets) == 0 {
 		return nil
 	}
 
 	providerBindingsMu.Lock()
 	defer providerBindingsMu.Unlock()
 
-	if entry, exists := providerBindings[key]; exists {
-		if entry.api != apiInst {
-			return fmt.Errorf("provider %q is already bound to a different API instance", provider.Metadata().Name)
-		}
-		if isDomainScoped(provider) && entry.domain != domain {
-			return fmt.Errorf(
-				"domain-scoped provider %q is already bound to domain %q and cannot be bound to domain %q",
-				provider.Metadata().Name,
-				entry.domain,
-				domain,
-			)
+	for _, target := range targets {
+		if entry, exists := providerBindings[target.key]; exists {
+			if entry.api != apiInst {
+				return fmt.Errorf("provider %q is already bound to a different API instance", target.provider.Metadata().Name)
+			}
+			if isDomainScoped(target.provider) && entry.domain != domain {
+				return fmt.Errorf(
+					"domain-scoped provider %q is already bound to domain %q and cannot be bound to domain %q",
+					target.provider.Metadata().Name,
+					entry.domain,
+					domain,
+				)
+			}
 		}
 	}
-	providerBindings[key] = &providerBindingEntry{provider: provider, api: apiInst, domain: domain}
+
+	for _, target := range targets {
+		providerBindings[target.key] = &providerBindingEntry{provider: target.provider, api: apiInst, domain: domain}
+	}
 	return nil
-}
-
-// unbindProvider removes provider from the global binding registry for apiInst.
-// Safe to call with apiInst.mu held (lock order: evaluationAPI.mu → providerBindingsMu).
-func unbindProvider(provider FeatureProvider, apiInst *EvaluationAPI) {
-	key, ok := providerBindingKey(provider)
-	if !ok {
-		return
-	}
-
-	providerBindingsMu.Lock()
-	defer providerBindingsMu.Unlock()
-
-	if entry, exists := providerBindings[key]; exists && entry.api == apiInst {
-		delete(providerBindings, key)
-	}
 }
 
 // APIOption configures API-level operations such as domain selection.
@@ -192,26 +233,39 @@ func (a *EvaluationAPI) SetProviderAndWait(ctx context.Context, provider Feature
 	}
 }
 
-// unbindIfUnreferenced removes oldProvider from the global binding registry if it is no longer
-// referenced (as default or named provider) by this API instance. Must be called with a.mu held.
-// All comparisons use pointer identity (via providerBindingKey) to avoid panics from unhashable
-// FeatureProvider implementations that contain maps or slices.
+// unbindIfUnreferenced removes oldProvider (and any unreferenced wrapped inner providers) from the
+// global binding registry if no longer referenced (as default or named provider) by this API instance.
+// Must be called with a.mu held.
 func (a *EvaluationAPI) unbindIfUnreferenced(oldProvider FeatureProvider) {
-	oldKey, tracked := providerBindingKey(oldProvider)
-	if !tracked {
-		return
-	}
-	// Is oldProvider still the default?
-	if k, ok := providerBindingKey(a.defaultProvider); ok && k == oldKey {
-		return
-	}
-	// Is oldProvider still registered as a named provider?
-	for _, p := range a.domainProviders {
-		if k, ok := providerBindingKey(p); ok && k == oldKey {
-			return
+	referenced := make(map[uintptr]struct{})
+	addReferenced := func(root FeatureProvider) {
+		for _, p := range collectProviders(root) {
+			if k, ok := providerBindingKey(p); ok {
+				referenced[k] = struct{}{}
+			}
 		}
 	}
-	unbindProvider(oldProvider, a)
+
+	addReferenced(a.defaultProvider)
+	for _, p := range a.domainProviders {
+		addReferenced(p)
+	}
+
+	providerBindingsMu.Lock()
+	defer providerBindingsMu.Unlock()
+
+	for _, p := range collectProviders(oldProvider) {
+		k, tracked := providerBindingKey(p)
+		if !tracked {
+			continue
+		}
+		if _, stillUsed := referenced[k]; stillUsed {
+			continue
+		}
+		if entry, exists := providerBindings[k]; exists && entry.api == a {
+			delete(providerBindings, k)
+		}
+	}
 }
 
 // setProvider sets the default FeatureProvider of the EvaluationAPI with context-aware initialization.
@@ -439,10 +493,12 @@ func (a *EvaluationAPI) unbindAllProvidersLocked() {
 	providerBindingsMu.Lock()
 	defer providerBindingsMu.Unlock()
 
-	deleteIfOwned := func(p FeatureProvider) {
-		if k, ok := providerBindingKey(p); ok {
-			if entry, exists := providerBindings[k]; exists && entry.api == a {
-				delete(providerBindings, k)
+	deleteIfOwned := func(root FeatureProvider) {
+		for _, p := range collectProviders(root) {
+			if k, ok := providerBindingKey(p); ok {
+				if entry, exists := providerBindings[k]; exists && entry.api == a {
+					delete(providerBindings, k)
+				}
 			}
 		}
 	}

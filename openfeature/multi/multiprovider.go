@@ -366,6 +366,15 @@ func (p *Provider) IsDomainScoped() bool {
 	return false
 }
 
+// InnerProviders returns the unwrapped providers wrapped by this multi-provider.
+func (p *Provider) InnerProviders() []of.FeatureProvider {
+	out := make([]of.FeatureProvider, 0, len(p.providers))
+	for _, provider := range p.providers {
+		out = append(out, unwrapProvider(provider))
+	}
+	return out
+}
+
 // InitWithContext will run the initialize method for all internal [of.FeatureProvider] instances and aggregate any errors.
 //
 // A failed initialization leaves the provider in ERROR and keeps the inner providers and the event
@@ -803,22 +812,25 @@ func (p *Provider) Track(ctx context.Context, trackingEventName string, evaluati
 	}
 }
 
-// tryAs attempts to extract and type-assert the underlying [of.FeatureProvider] from a [NamedProvider].
-// It first checks if the provider implements an unwrap() method to access the wrapped provider,
-// then attempts to cast that provider to type T. Returns the casted value and true if successful,
-// or the zero value of T and false if the provider doesn't support unwrapping or doesn't implement type T.
-// This is used internally to check if wrapped providers implement optional interfaces like
-// [of.StateHandler], [of.EventHandler], or [of.Tracker].
-func tryAs[T any](p NamedProvider) (T, bool) {
-	var v T
-
-	unwrapped, ok := p.(interface {
-		unwrap() of.FeatureProvider
-	})
-	if !ok {
-		return v, false
+// unwrapProvider recursively unwraps SDK wrapper layers (such as hookIsolator and namedProvider)
+// to return the underlying user [of.FeatureProvider].
+func unwrapProvider(p of.FeatureProvider) of.FeatureProvider {
+	for {
+		unwrapped, ok := p.(interface {
+			unwrap() of.FeatureProvider
+		})
+		if !ok {
+			return p
+		}
+		p = unwrapped.unwrap()
 	}
+}
 
-	v, ok = unwrapped.unwrap().(T)
+// tryAs attempts to extract and type-assert the underlying [of.FeatureProvider] from a [NamedProvider].
+// It recursively unwraps SDK wrapper layers (e.g. hook isolators and named wrappers) before asserting T.
+// This is used internally to check if wrapped providers implement optional interfaces like
+// [of.StateHandler], [of.EventHandler], [of.Tracker], [of.DomainAwareStateHandler], or [of.DomainScopedProvider].
+func tryAs[T any](p NamedProvider) (T, bool) {
+	v, ok := unwrapProvider(p).(T)
 	return v, ok
 }
