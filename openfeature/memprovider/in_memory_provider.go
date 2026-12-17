@@ -302,6 +302,7 @@ func genericResolve[T comparable](value any, defaultValue T, detail *openfeature
 
 	// If no conversion worked, return error
 	detail.Reason = openfeature.ErrorReason
+	detail.Variant = ""
 	detail.ResolutionError = openfeature.NewTypeMismatchResolutionError("incorrect type association")
 	return defaultValue
 }
@@ -322,6 +323,15 @@ type InMemoryFlag struct {
 	DefaultVariant   string
 	Variants         map[string]any
 	ContextEvaluator ContextEvaluator
+
+	metadata openfeature.FlagMetadata
+}
+
+// WithFlagMetadata returns a copy of the flag with the given flag metadata
+// included in its resolutions.
+func (flag InMemoryFlag) WithFlagMetadata(metadata openfeature.FlagMetadata) InMemoryFlag {
+	flag.metadata = metadata
+	return flag
 }
 
 func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.FlattenedContext) (
@@ -330,7 +340,8 @@ func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.Flattene
 	// check the state
 	if flag.State == Disabled {
 		return defaultValue, openfeature.ProviderResolutionDetail{
-			Reason: openfeature.DisabledReason,
+			Reason:       openfeature.DisabledReason,
+			FlagMetadata: flag.metadata,
 		}
 	}
 
@@ -338,14 +349,19 @@ func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.Flattene
 	// ContextEvaluator is a pointer to a func, so guard against both a nil
 	// pointer and a non-nil pointer to a nil func before dereferencing.
 	if flag.ContextEvaluator != nil && *flag.ContextEvaluator != nil {
-		return (*flag.ContextEvaluator)(*flag, flatCtx)
+		value, detail := (*flag.ContextEvaluator)(*flag, flatCtx)
+		if detail.FlagMetadata == nil {
+			detail.FlagMetadata = flag.metadata
+		}
+		return value, detail
 	}
 
 	// fallback to evaluation
 
 	return flag.Variants[flag.DefaultVariant], openfeature.ProviderResolutionDetail{
-		Reason:  openfeature.StaticReason,
-		Variant: flag.DefaultVariant,
+		Reason:       openfeature.StaticReason,
+		Variant:      flag.DefaultVariant,
+		FlagMetadata: flag.metadata,
 	}
 }
 
