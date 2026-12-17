@@ -10,30 +10,41 @@ import (
 	"sync"
 )
 
+// providerBindingID uniquely identifies a trackable provider instance by both its concrete
+// pointer type and its pointer address. Including the concrete type prevents a wrapper struct
+// and its first field (which share the same uintptr address) from colliding in the registry
+// or during traversal deduplication.
+type providerBindingID struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
 // providerBindingEntry holds a strong reference to the provider and the API instance it is bound to.
 // The strong reference prevents the provider from being garbage-collected while bound, ensuring
-// that the uintptr key in providerBindings cannot be reused by a new allocation.
+// that the pointer identity in providerBindings cannot be reused by a new allocation.
 type providerBindingEntry struct {
 	provider FeatureProvider
 	api      *EvaluationAPI
 	domain   string
 }
 
-// providerBindings is a global registry mapping provider pointer identity (uintptr) to the API
-// instance it is currently bound to. This enforces spec requirement 1.8.4: a provider instance
+// providerBindings is a global registry mapping provider identity (concrete type + uintptr) to the
+// API instance it is currently bound to. This enforces spec requirement 1.8.4: a provider instance
 // SHOULD NOT be bound to more than one API instance simultaneously.
 //
-// uintptr keys are used (instead of FeatureProvider interface keys) because FeatureProvider
+// providerBindingID keys are used (instead of FeatureProvider interface keys) because FeatureProvider
 // implementations may contain unhashable fields (e.g. maps or slices), which would panic if
 // used as map keys.
 //
 // Lock ordering: always acquire evaluationAPI.mu before providerBindingsMu to avoid deadlocks.
 var (
-	providerBindings      = make(map[uintptr]*providerBindingEntry)
+	providerBindings      = make(map[providerBindingID]*providerBindingEntry)
 	providerBindingsMu    sync.Mutex
 	errNilProvider        = errors.New("provider cannot be set to nil")
 	errNilDefaultProvider = errors.New("default provider cannot be set to nil")
 )
+
+const maxUntrackableNonComparableVisits = 1024
 
 // providerBindingKey returns a stable, hashable identity for provider suitable for use as a map key,
 // and reports whether the provider should be tracked at all.
@@ -42,15 +53,15 @@ var (
 //   - Value-type providers are skipped — they lack stable pointer identity.
 //   - Pointers to zero-size types (e.g. *NoopProvider) are skipped — Go's allocator reuses the
 //     same "zerobase" address for all zero-size allocations, making such pointers indistinguishable.
-func providerBindingKey(provider FeatureProvider) (uintptr, bool) {
+func providerBindingKey(provider FeatureProvider) (providerBindingID, bool) {
 	rv := reflect.ValueOf(provider)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
-		return 0, false
+		return providerBindingID{}, false
 	}
 	if rv.Type().Elem().Size() == 0 {
-		return 0, false
+		return providerBindingID{}, false
 	}
-	return rv.Pointer(), true
+	return providerBindingID{typ: rv.Type(), ptr: rv.Pointer()}, true
 }
 
 // isDomainScoped reports whether provider declared itself domain-scoped via DomainScopedProvider.
@@ -60,19 +71,29 @@ func isDomainScoped(provider FeatureProvider) bool {
 }
 
 type bindingTarget struct {
-	key      uintptr
+	key      providerBindingID
 	provider FeatureProvider
 }
 
-// collectProviders returns root along with any nested providers exposed via InnerProviders(),
-// preventing infinite traversal cycles on pointer identities.
-func collectProviders(root FeatureProvider) []FeatureProvider {
+// collectTrackedProviders traverses root and any nested providers exposed via InnerProviders(),
+// returning deduplicated trackable binding targets.
+//
+// When rejectUntrackableScoped is true, any untrackable DomainScopedProvider (such as a value-type
+// provider or a pointer to a zero-size type) is rejected immediately before expanding its
+// InnerProviders(), preventing unbounded self-referential expansion. Other untrackable containers
+// (e.g. unscoped value or zero-size wrappers) are deduplicated/bounded so traversal always terminates
+// while still discovering any trackable inner providers.
+func collectTrackedProviders(root FeatureProvider, rejectUntrackableScoped bool) ([]bindingTarget, error) {
 	if root == nil {
-		return nil
+		return nil, nil
 	}
+
 	queue := []FeatureProvider{root}
-	seenKeys := make(map[uintptr]struct{})
-	result := make([]FeatureProvider, 0, 1)
+	seenTracked := make(map[providerBindingID]struct{})
+	seenZeroSize := make(map[reflect.Type]struct{})
+	seenComparable := make(map[any]struct{})
+	nonComparableVisits := 0
+	targets := make([]bindingTarget, 0, 1)
 
 	for len(queue) > 0 {
 		cur := queue[0]
@@ -80,18 +101,50 @@ func collectProviders(root FeatureProvider) []FeatureProvider {
 		if cur == nil {
 			continue
 		}
+
+		rv := reflect.ValueOf(cur)
+		if rv.Kind() == reflect.Pointer && rv.IsNil() {
+			continue
+		}
+
 		if key, ok := providerBindingKey(cur); ok {
-			if _, seen := seenKeys[key]; seen {
+			if _, seen := seenTracked[key]; seen {
 				continue
 			}
-			seenKeys[key] = struct{}{}
+			seenTracked[key] = struct{}{}
+			targets = append(targets, bindingTarget{key: key, provider: cur})
+		} else {
+			if rejectUntrackableScoped && isDomainScoped(cur) {
+				return nil, fmt.Errorf(
+					"domain-scoped provider %q must be a pointer to a non-zero-sized type so its binding identity can be tracked",
+					cur.Metadata().Name,
+				)
+			}
+			// Deduplicate or bound untrackable containers before expanding InnerProviders()
+			// so self-referential containers always terminate.
+			if rv.Kind() == reflect.Pointer {
+				if _, seen := seenZeroSize[rv.Type()]; seen {
+					continue
+				}
+				seenZeroSize[rv.Type()] = struct{}{}
+			} else if rv.Comparable() {
+				if _, seen := seenComparable[cur]; seen {
+					continue
+				}
+				seenComparable[cur] = struct{}{}
+			} else {
+				if nonComparableVisits >= maxUntrackableNonComparableVisits {
+					continue
+				}
+				nonComparableVisits++
+			}
 		}
-		result = append(result, cur)
+
 		if container, ok := cur.(interface{ InnerProviders() []FeatureProvider }); ok {
 			queue = append(queue, container.InnerProviders()...)
 		}
 	}
-	return result
+	return targets, nil
 }
 
 // bindProvider registers provider (and any wrapped inner providers) as bound to apiInst and domain.
@@ -99,21 +152,9 @@ func collectProviders(root FeatureProvider) []FeatureProvider {
 // if a domain-scoped provider is already bound to a different domain (spec 1.1.8.1 / 2.4.3), or if a
 // domain-scoped provider lacks trackable pointer identity. Must be called with apiInst.mu write-locked.
 func bindProvider(provider FeatureProvider, apiInst *EvaluationAPI, domain string) error {
-	providers := collectProviders(provider)
-	targets := make([]bindingTarget, 0, len(providers))
-
-	for _, p := range providers {
-		key, ok := providerBindingKey(p)
-		if !ok {
-			if isDomainScoped(p) {
-				return fmt.Errorf(
-					"domain-scoped provider %q must be a pointer to a non-zero-sized type so its binding identity can be tracked",
-					p.Metadata().Name,
-				)
-			}
-			continue
-		}
-		targets = append(targets, bindingTarget{key: key, provider: p})
+	targets, err := collectTrackedProviders(provider, true)
+	if err != nil {
+		return err
 	}
 
 	if len(targets) == 0 {
@@ -237,12 +278,11 @@ func (a *EvaluationAPI) SetProviderAndWait(ctx context.Context, provider Feature
 // global binding registry if no longer referenced (as default or named provider) by this API instance.
 // Must be called with a.mu held.
 func (a *EvaluationAPI) unbindIfUnreferenced(oldProvider FeatureProvider) {
-	referenced := make(map[uintptr]struct{})
+	referenced := make(map[providerBindingID]struct{})
 	addReferenced := func(root FeatureProvider) {
-		for _, p := range collectProviders(root) {
-			if k, ok := providerBindingKey(p); ok {
-				referenced[k] = struct{}{}
-			}
+		targets, _ := collectTrackedProviders(root, false)
+		for _, target := range targets {
+			referenced[target.key] = struct{}{}
 		}
 	}
 
@@ -251,19 +291,17 @@ func (a *EvaluationAPI) unbindIfUnreferenced(oldProvider FeatureProvider) {
 		addReferenced(p)
 	}
 
+	oldTargets, _ := collectTrackedProviders(oldProvider, false)
+
 	providerBindingsMu.Lock()
 	defer providerBindingsMu.Unlock()
 
-	for _, p := range collectProviders(oldProvider) {
-		k, tracked := providerBindingKey(p)
-		if !tracked {
+	for _, target := range oldTargets {
+		if _, stillUsed := referenced[target.key]; stillUsed {
 			continue
 		}
-		if _, stillUsed := referenced[k]; stillUsed {
-			continue
-		}
-		if entry, exists := providerBindings[k]; exists && entry.api == a {
-			delete(providerBindings, k)
+		if entry, exists := providerBindings[target.key]; exists && entry.api == a {
+			delete(providerBindings, target.key)
 		}
 	}
 }
@@ -494,11 +532,10 @@ func (a *EvaluationAPI) unbindAllProvidersLocked() {
 	defer providerBindingsMu.Unlock()
 
 	deleteIfOwned := func(root FeatureProvider) {
-		for _, p := range collectProviders(root) {
-			if k, ok := providerBindingKey(p); ok {
-				if entry, exists := providerBindings[k]; exists && entry.api == a {
-					delete(providerBindings, k)
-				}
+		targets, _ := collectTrackedProviders(root, false)
+		for _, target := range targets {
+			if entry, exists := providerBindings[target.key]; exists && entry.api == a {
+				delete(providerBindings, target.key)
 			}
 		}
 	}
