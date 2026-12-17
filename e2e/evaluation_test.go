@@ -25,9 +25,7 @@ func TestEvaluation(t *testing.T) {
 		ScenarioInitializer: initializeEvaluationScenario,
 		Options: &godog.Options{
 			Format: "pretty",
-			// Appendix B of the spec, via the `spec` submodule. The sibling suites
-			// (evaluation_v2, hooks, metadata, contextMerging) have no step
-			// definitions here yet and are tracked separately.
+			// Appendix B of the spec, via the `spec` submodule.
 			Paths: []string{"../spec/specification/assets/gherkin/evaluation.feature"},
 			// Strict, so an undefined step fails instead of silently passing.
 			Strict:   true,
