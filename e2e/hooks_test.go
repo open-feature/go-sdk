@@ -59,8 +59,8 @@ type recordingHook struct {
 	openfeature.UnimplementedHook
 
 	mu            sync.Mutex
-	beforeCalled  bool
-	errorCalled   bool
+	beforeCount   int
+	errorCount    int
 	afterDetails  []openfeature.InterfaceEvaluationDetails
 	finallyDetail []openfeature.InterfaceEvaluationDetails
 }
@@ -68,7 +68,7 @@ type recordingHook struct {
 func (h *recordingHook) Before(ctx context.Context, _ openfeature.HookContext, _ openfeature.HookHints) (*openfeature.EvaluationContext, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.beforeCalled = true
+	h.beforeCount++
 	return nil, nil
 }
 
@@ -82,7 +82,7 @@ func (h *recordingHook) After(_ context.Context, _ openfeature.HookContext, deta
 func (h *recordingHook) Error(_ context.Context, _ openfeature.HookContext, _ error, _ openfeature.HookHints) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.errorCalled = true
+	h.errorCount++
 }
 
 func (h *recordingHook) Finally(_ context.Context, _ openfeature.HookContext, details openfeature.InterfaceEvaluationDetails, _ openfeature.HookHints) {
@@ -158,17 +158,21 @@ func theHookShouldHaveBeenExecuted(ctx context.Context, hookName string) error {
 	}
 	state.hook.mu.Lock()
 	defer state.hook.mu.Unlock()
+	var count int
 	switch hookName {
 	case "before":
-		if !state.hook.beforeCalled {
-			return errors.New("before hook was not executed")
-		}
+		count = state.hook.beforeCount
+	case "after":
+		count = len(state.hook.afterDetails)
 	case "error":
-		if !state.hook.errorCalled {
-			return errors.New("error hook was not executed")
-		}
+		count = state.hook.errorCount
+	case "finally":
+		count = len(state.hook.finallyDetail)
 	default:
 		return fmt.Errorf("unsupported hook name %q", hookName)
+	}
+	if count != 1 {
+		return fmt.Errorf("expected %q hook to be executed once, got %d", hookName, count)
 	}
 	return nil
 }
@@ -182,17 +186,21 @@ func theAfterAndFinallyHooksShouldBeCalledWithDetails(ctx context.Context, table
 	after := append([]openfeature.InterfaceEvaluationDetails(nil), state.hook.afterDetails...)
 	finally := append([]openfeature.InterfaceEvaluationDetails(nil), state.hook.finallyDetail...)
 	state.hook.mu.Unlock()
-	if len(after) == 0 {
-		return errors.New("after hook was not called")
+	if len(after) != 1 {
+		return fmt.Errorf("expected after hook to be called once, got %d", len(after))
 	}
-	if len(finally) == 0 {
-		return errors.New("finally hook was not called")
+	if len(finally) != 1 {
+		return fmt.Errorf("expected finally hook to be called once, got %d", len(finally))
 	}
-	if err := checkDetailsTable(after[0], table); err != nil {
-		return fmt.Errorf("after hook details: %w", err)
+	for _, details := range after {
+		if err := checkDetailsTable(details, table); err != nil {
+			return fmt.Errorf("after hook details: %w", err)
+		}
 	}
-	if err := checkDetailsTable(finally[0], table); err != nil {
-		return fmt.Errorf("finally hook details: %w", err)
+	for _, details := range finally {
+		if err := checkDetailsTable(details, table); err != nil {
+			return fmt.Errorf("finally hook details: %w", err)
+		}
 	}
 	return nil
 }
@@ -205,10 +213,15 @@ func theFinallyHooksShouldBeCalledWithDetails(ctx context.Context, table *godog.
 	state.hook.mu.Lock()
 	finally := append([]openfeature.InterfaceEvaluationDetails(nil), state.hook.finallyDetail...)
 	state.hook.mu.Unlock()
-	if len(finally) == 0 {
-		return errors.New("finally hook was not called")
+	if len(finally) != 1 {
+		return fmt.Errorf("expected finally hook to be called once, got %d", len(finally))
 	}
-	return checkDetailsTable(finally[0], table)
+	for _, details := range finally {
+		if err := checkDetailsTable(details, table); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func checkDetailsTable(details openfeature.InterfaceEvaluationDetails, table *godog.Table) error {
@@ -248,11 +261,12 @@ func checkDetailsTable(details openfeature.InterfaceEvaluationDetails, table *go
 
 func compareDetailValue(key, dataType, expected string, actual any) error {
 	if expected == "null" {
-		switch v := actual.(type) {
-		case nil:
+		if actual == nil {
 			return nil
-		case string:
-			if v == "" {
+		}
+		if v, ok := actual.(string); ok && v == "" {
+			switch key {
+			case "variant", "reason", "error_code":
 				return nil
 			}
 		}

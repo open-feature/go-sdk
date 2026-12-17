@@ -348,6 +348,9 @@ func TestInMemoryProvider_ObjectTypeMismatch(t *testing.T) {
 			if code := evaluation.ResolutionDetail().ErrorCode; code != openfeature.TypeMismatchCode {
 				t.Errorf("expected error code %s, got %s", openfeature.TypeMismatchCode, code)
 			}
+			if evaluation.Variant != "" {
+				t.Errorf("expected empty variant on type mismatch, got %q", evaluation.Variant)
+			}
 		})
 	}
 }
@@ -469,6 +472,10 @@ func TestInMemoryProvider_TypeMismatch(t *testing.T) {
 		if evaluation.ResolutionDetail().ErrorCode != openfeature.TypeMismatchCode {
 			t.Errorf("incorrect reason, expected %v, got %v", openfeature.ErrorReason, evaluation.Reason)
 		}
+
+		if evaluation.Variant != "" {
+			t.Errorf("expected empty variant on type mismatch, got %q", evaluation.Variant)
+		}
 	})
 }
 
@@ -541,6 +548,100 @@ func TestInMemoryProvider_Metadata(t *testing.T) {
 
 	if metadata.Name != "InMemoryProvider" {
 		t.Errorf("incorrect name for in-memory provider")
+	}
+}
+
+func TestInMemoryProvider_FlagMetadataPropagation(t *testing.T) {
+	flagMetadata := openfeature.FlagMetadata{"origin": "flag"}
+	injectingEvaluator := func(InMemoryFlag, openfeature.FlattenedContext) (any, openfeature.ProviderResolutionDetail) {
+		return false, openfeature.ProviderResolutionDetail{Reason: openfeature.TargetingMatchReason}
+	}
+	overrideEvaluator := func(InMemoryFlag, openfeature.FlattenedContext) (any, openfeature.ProviderResolutionDetail) {
+		return false, openfeature.ProviderResolutionDetail{
+			Reason:       openfeature.TargetingMatchReason,
+			FlagMetadata: openfeature.FlagMetadata{"origin": "evaluator"},
+		}
+	}
+
+	tests := map[string]struct {
+		flag       InMemoryFlag
+		wantOrigin string
+	}{
+		"static": {
+			flag: InMemoryFlag{
+				Key:            "flag",
+				State:          Enabled,
+				DefaultVariant: "on",
+				Variants:       map[string]any{"on": true},
+			}.WithFlagMetadata(flagMetadata),
+			wantOrigin: "flag",
+		},
+		"disabled": {
+			flag: InMemoryFlag{
+				Key:            "flag",
+				State:          Disabled,
+				DefaultVariant: "on",
+				Variants:       map[string]any{"on": true},
+			}.WithFlagMetadata(flagMetadata),
+			wantOrigin: "flag",
+		},
+		"context evaluator inherits flag metadata": {
+			flag: InMemoryFlag{
+				Key:              "flag",
+				State:            Enabled,
+				DefaultVariant:   "on",
+				Variants:         map[string]any{"on": true},
+				ContextEvaluator: &injectingEvaluator,
+			}.WithFlagMetadata(flagMetadata),
+			wantOrigin: "flag",
+		},
+		"context evaluator metadata takes precedence": {
+			flag: InMemoryFlag{
+				Key:              "flag",
+				State:            Enabled,
+				DefaultVariant:   "on",
+				Variants:         map[string]any{"on": true},
+				ContextEvaluator: &overrideEvaluator,
+			}.WithFlagMetadata(flagMetadata),
+			wantOrigin: "evaluator",
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			provider := NewInMemoryProvider(map[string]InMemoryFlag{"flag": tt.flag})
+
+			evaluation := provider.BooleanEvaluation(t.Context(), "flag", true, nil)
+			if got := evaluation.FlagMetadata["origin"]; got != tt.wantOrigin {
+				t.Fatalf("expected metadata origin %q, got %v", tt.wantOrigin, got)
+			}
+
+			// Mutating returned metadata must not affect later resolutions.
+			evaluation.FlagMetadata["origin"] = "mutated"
+
+			next := provider.BooleanEvaluation(t.Context(), "flag", true, nil)
+			if got := next.FlagMetadata["origin"]; got != tt.wantOrigin {
+				t.Errorf("expected metadata origin %q after mutation, got %v", tt.wantOrigin, got)
+			}
+		})
+	}
+}
+
+func TestInMemoryProvider_WithFlagMetadataCopiesSource(t *testing.T) {
+	metadata := openfeature.FlagMetadata{"origin": "original"}
+	flag := InMemoryFlag{
+		Key:            "flag",
+		State:          Enabled,
+		DefaultVariant: "on",
+		Variants:       map[string]any{"on": true},
+	}.WithFlagMetadata(metadata)
+	metadata["origin"] = "mutated source"
+
+	provider := NewInMemoryProvider(map[string]InMemoryFlag{"flag": flag})
+	evaluation := provider.BooleanEvaluation(t.Context(), "flag", false, nil)
+
+	if got := evaluation.FlagMetadata["origin"]; got != "original" {
+		t.Errorf("expected metadata origin %q, got %v", "original", got)
 	}
 }
 

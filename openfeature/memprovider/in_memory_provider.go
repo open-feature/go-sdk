@@ -147,6 +147,7 @@ func (i *InMemoryProvider) ObjectEvaluation(ctx context.Context, flag string, de
 	} else {
 		result = defaultValue
 		detail.Reason = openfeature.ErrorReason
+		detail.Variant = ""
 		detail.ResolutionError = openfeature.NewTypeMismatchResolutionError("incorrect type association")
 	}
 
@@ -350,7 +351,7 @@ type InMemoryFlag struct {
 // WithFlagMetadata returns a copy of the flag with the given flag metadata
 // included in its resolutions.
 func (flag InMemoryFlag) WithFlagMetadata(metadata openfeature.FlagMetadata) InMemoryFlag {
-	flag.metadata = metadata
+	flag.metadata = maps.Clone(metadata)
 	return flag
 }
 
@@ -361,7 +362,7 @@ func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.Flattene
 	if flag.State == Disabled {
 		return defaultValue, openfeature.ProviderResolutionDetail{
 			Reason:       openfeature.DisabledReason,
-			FlagMetadata: flag.metadata,
+			FlagMetadata: maps.Clone(flag.metadata),
 		}
 	}
 
@@ -373,6 +374,7 @@ func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.Flattene
 		if detail.FlagMetadata == nil {
 			detail.FlagMetadata = flag.metadata
 		}
+		detail.FlagMetadata = maps.Clone(detail.FlagMetadata)
 		return value, detail
 	}
 
@@ -381,7 +383,7 @@ func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.Flattene
 	return flag.Variants[flag.DefaultVariant], openfeature.ProviderResolutionDetail{
 		Reason:       openfeature.StaticReason,
 		Variant:      flag.DefaultVariant,
-		FlagMetadata: flag.metadata,
+		FlagMetadata: maps.Clone(flag.metadata),
 	}
 }
 

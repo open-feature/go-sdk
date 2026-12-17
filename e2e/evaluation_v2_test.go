@@ -32,6 +32,10 @@ func TestEvaluationV2(t *testing.T) {
 		Options: &godog.Options{
 			Format: "pretty",
 			Paths:  []string{"../spec/specification/assets/gherkin/evaluation_v2.feature"},
+			// The Go SDK has no separate async evaluation API; synchronous
+			// evaluations in caller-managed goroutines satisfy spec 1.4.12.
+			// Exclude the scenario like the Java and .NET runners.
+			Tags:   "~@async",
 			Strict: true,
 			// Testing instance that will run subtests.
 			TestingT: t,
@@ -55,7 +59,6 @@ func initializeEvaluationV2Scenario(ctx *godog.ScenarioContext) {
 	ctx.Step(`^an evaluation context with modifiable data$`, v2ModifiableContext)
 	ctx.Step(`^evaluation options containing specific hooks$`, v2EvaluationOptionsWithHooks)
 	ctx.Step(`^the flag was evaluated with details$`, v2Evaluate)
-	ctx.Step(`^the flag was evaluated with details asynchronously$`, v2EvaluateAsync)
 	ctx.Step(`^the flag was evaluated with details using the evaluation options$`, v2EvaluateWithOptions)
 	ctx.Step(`^the resolved details value should be "(.*)"$`, v2ResolvedDetailsValue)
 	ctx.Step(`^the reason should be "([^"]*)"$`, v2Reason)
@@ -66,7 +69,6 @@ func initializeEvaluationV2Scenario(ctx *godog.ScenarioContext) {
 	ctx.Step(`^the specified hooks should execute during evaluation$`, v2HooksExecuted)
 	ctx.Step(`^the hook order should be maintained$`, v2HookOrder)
 	ctx.Step(`^the provider status should be "([^"]*)"$`, v2ProviderStatus)
-	ctx.Step(`^the evaluation should complete without blocking$`, v2AsyncCompleted)
 	ctx.Step(`^the original evaluation context should remain unmodified$`, v2OriginalContextUnmodified)
 	ctx.Step(`^the evaluation details should be immutable$`, v2DetailsImmutable)
 
@@ -94,11 +96,11 @@ type evaluationV2State struct {
 	details openfeature.InterfaceEvaluationDetails
 	evalErr error
 
-	asyncCompleted bool
-	optionsHooks   *orderedHookRecorder
+	optionsHooks *orderedHookRecorder
 
 	modifiableAttrs map[string]any
 	evalCtxSnapshot map[string]any
+	metadataSource  openfeature.FlagMetadata
 	detailsSnapshot openfeature.InterfaceEvaluationDetails
 }
 
@@ -178,32 +180,10 @@ func (p *cacheOnRepeatProvider) IntEvaluation(ctx context.Context, flag string, 
 
 func (p *cacheOnRepeatProvider) ObjectEvaluation(ctx context.Context, flag string, defaultValue any, flatCtx openfeature.FlattenedContext) openfeature.InterfaceResolutionDetail {
 	d := p.inner.ObjectEvaluation(ctx, flag, defaultValue, flatCtx)
-	if d.Error() == nil && !isStructuredObject(d.Value) {
-		return openfeature.InterfaceResolutionDetail{
-			Value: defaultValue,
-			ProviderResolutionDetail: openfeature.ProviderResolutionDetail{
-				Reason:          openfeature.ErrorReason,
-				ResolutionError: openfeature.NewTypeMismatchResolutionError("incorrect type association"),
-				FlagMetadata:    d.FlagMetadata,
-			},
-		}
-	}
 	if p.isRepeat(flag) {
 		d.Reason = openfeature.CachedReason
 	}
 	return d
-}
-
-func isStructuredObject(value any) bool {
-	if value == nil {
-		return false
-	}
-	switch reflect.TypeOf(value).Kind() {
-	case reflect.Map, reflect.Slice, reflect.Array, reflect.Struct:
-		return true
-	default:
-		return false
-	}
 }
 
 func (p *cacheOnRepeatProvider) Hooks() []openfeature.Hook {
@@ -258,11 +238,15 @@ func (p *staleEventProvider) EventChannel() <-chan openfeature.Event {
 
 func v2StableProvider(ctx context.Context) (context.Context, error) {
 	state, ctx := getOrCreateV2State(ctx)
-	provider := newCacheOnRepeatProvider(memoryFlags)
+	metadataSource := openfeature.FlagMetadata{"modifiable": "original"}
+	flags := maps.Clone(memoryFlags)
+	flags["boolean-flag"] = flags["boolean-flag"].WithFlagMetadata(metadataSource)
+	provider := newCacheOnRepeatProvider(flags)
 	if err := openfeature.SetNamedProviderAndWait(evaluationV2Domain, provider); err != nil {
 		return ctx, fmt.Errorf("register stable provider: %w", err)
 	}
 	state.client = openfeature.NewClient(evaluationV2Domain)
+	state.metadataSource = metadataSource
 	state.cleanup = nil
 	return ctx, nil
 }
@@ -519,13 +503,19 @@ func evaluateV2Details(ctx context.Context, state *evaluationV2State, options ..
 	}
 }
 
+func cloneEvaluationDetails(details openfeature.InterfaceEvaluationDetails) openfeature.InterfaceEvaluationDetails {
+	snapshot := details
+	snapshot.FlagMetadata = maps.Clone(details.FlagMetadata)
+	return snapshot
+}
+
 func v2Evaluate(ctx context.Context) (context.Context, error) {
 	state, err := v2StateFromContext(ctx)
 	if err != nil {
 		return ctx, err
 	}
 	state.details, state.evalErr = evaluateV2Details(ctx, state)
-	state.detailsSnapshot = state.details
+	state.detailsSnapshot = cloneEvaluationDetails(state.details)
 	return ctx, nil
 }
 
@@ -535,31 +525,6 @@ func v2EvaluateWithOptions(ctx context.Context) (context.Context, error) {
 		return ctx, err
 	}
 	state.details, state.evalErr = evaluateV2Details(ctx, state, state.options...)
-	return ctx, nil
-}
-
-func v2EvaluateAsync(ctx context.Context) (context.Context, error) {
-	state, err := v2StateFromContext(ctx)
-	if err != nil {
-		return ctx, err
-	}
-	type result struct {
-		details openfeature.InterfaceEvaluationDetails
-		err     error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		details, evalErr := evaluateV2Details(ctx, state)
-		ch <- result{details: details, err: evalErr}
-	}()
-	select {
-	case res := <-ch:
-		state.details = res.details
-		state.evalErr = res.err
-		state.asyncCompleted = true
-	case <-time.After(2 * time.Second):
-		state.asyncCompleted = false
-	}
 	return ctx, nil
 }
 
@@ -762,17 +727,6 @@ func v2ProviderStatus(ctx context.Context, expected string) error {
 	return nil
 }
 
-func v2AsyncCompleted(ctx context.Context) error {
-	state, err := v2StateFromContext(ctx)
-	if err != nil {
-		return err
-	}
-	if !state.asyncCompleted {
-		return errors.New("asynchronous evaluation did not complete without blocking")
-	}
-	return nil
-}
-
 func v2OriginalContextUnmodified(ctx context.Context) error {
 	state, err := v2StateFromContext(ctx)
 	if err != nil {
@@ -792,9 +746,19 @@ func v2DetailsImmutable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Mutating the caller's data after evaluation must not affect the details
-	// returned from the evaluation.
-	state.modifiableAttrs["modifiable"] = "mutated"
+	if state.metadataSource == nil {
+		return errors.New("mutable metadata source is not configured")
+	}
+	if state.details.FlagMetadata == nil {
+		return errors.New("evaluation details did not contain metadata")
+	}
+	if got := state.details.FlagMetadata["modifiable"]; got != "original" {
+		return fmt.Errorf("unexpected initial flag metadata value %v", got)
+	}
+	// Mutating the metadata source after evaluation must not affect the details
+	// returned from the evaluation. The snapshot is an independent copy, so it
+	// does not change if the returned metadata aliases the source.
+	state.metadataSource["modifiable"] = "mutated"
 	if !reflect.DeepEqual(state.details, state.detailsSnapshot) {
 		return fmt.Errorf("evaluation details changed from %v to %v", state.detailsSnapshot, state.details)
 	}
