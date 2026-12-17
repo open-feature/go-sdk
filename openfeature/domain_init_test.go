@@ -68,7 +68,7 @@ func resetProviderBindingsForTest(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		providerBindingsMu.Lock()
-		providerBindings = make(map[uintptr]*providerBindingEntry)
+		providerBindings = make(map[providerBindingID]*providerBindingEntry)
 		providerBindingsMu.Unlock()
 	})
 }
@@ -271,6 +271,52 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 			t.Fatalf("bind w1 after Shutdown: %v", err)
 		}
 	})
+
+	t.Run("terminates on self-referential untrackable scoped and unscoped containers", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		innerCalls := 0
+		selfScopedVal := domainSelfLoopScopedValueProvider{innerCalls: &innerCalls}
+		if err := instance.SetProviderAndWait(t.Context(), selfScopedVal, WithDomain("domain-a")); err == nil {
+			t.Fatal("expected error registering self-referential value DomainScopedProvider")
+		}
+		if innerCalls != 0 {
+			t.Errorf("expected untrackable scoped node to be rejected before InnerProviders() expansion, got %d calls", innerCalls)
+		}
+
+		selfScopedZero := &domainSelfLoopScopedZeroSizeProvider{}
+		if err := instance.SetProviderAndWait(t.Context(), selfScopedZero, WithDomain("domain-a")); err == nil {
+			t.Fatal("expected error registering self-referential zero-size DomainScopedProvider")
+		}
+
+		scopedInner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "loop-inner", domainScoped: true}
+		sliceWrapper := domainSelfLoopUnscopedSliceWrapper{
+			NoopProvider: NoopProvider{},
+			inners:       []FeatureProvider{scopedInner},
+		}
+		if err := instance.SetProviderAndWait(t.Context(), sliceWrapper, WithDomain("domain-a")); err != nil {
+			t.Fatalf("bind self-looping unscoped slice wrapper to domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), scopedInner, WithDomain("domain-b")); err == nil {
+			t.Fatal("expected inner scoped provider discovered inside untrackable container to reject domain-b")
+		}
+	})
+
+	t.Run("distinguishes wrapper and first concrete provider field sharing pointer address", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		w := &domainFirstFieldWrapper{
+			inner: domainTestProvider{FeatureProvider: NoopProvider{}, name: "first-field-inner", domainScoped: true},
+		}
+		if err := instance.SetProviderAndWait(t.Context(), w, WithDomain("domain-a")); err != nil {
+			t.Fatalf("bind first-field wrapper to domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), w, WithDomain("domain-b")); err == nil {
+			t.Fatal("expected error binding wrapper with domain-scoped first field to second domain")
+		}
+	})
 }
 
 type domainValueScopedProvider struct {
@@ -302,4 +348,51 @@ type domainWrapperProvider struct {
 
 func (w *domainWrapperProvider) InnerProviders() []FeatureProvider {
 	return w.inners
+}
+
+type domainSelfLoopScopedValueProvider struct {
+	NoopProvider
+	innerCalls *int
+}
+
+func (domainSelfLoopScopedValueProvider) IsDomainScoped() bool {
+	return true
+}
+
+func (p domainSelfLoopScopedValueProvider) InnerProviders() []FeatureProvider {
+	*p.innerCalls++
+	return []FeatureProvider{p}
+}
+
+type domainSelfLoopScopedZeroSizeProvider struct {
+	NoopProvider
+}
+
+func (*domainSelfLoopScopedZeroSizeProvider) IsDomainScoped() bool {
+	return true
+}
+
+func (p *domainSelfLoopScopedZeroSizeProvider) InnerProviders() []FeatureProvider {
+	return []FeatureProvider{p}
+}
+
+type domainSelfLoopUnscopedSliceWrapper struct {
+	NoopProvider
+	inners []FeatureProvider
+}
+
+func (w domainSelfLoopUnscopedSliceWrapper) InnerProviders() []FeatureProvider {
+	out := make([]FeatureProvider, 0, 1+len(w.inners))
+	out = append(out, w)
+	out = append(out, w.inners...)
+	return out
+}
+
+type domainFirstFieldWrapper struct {
+	inner domainTestProvider
+	NoopProvider
+}
+
+func (w *domainFirstFieldWrapper) InnerProviders() []FeatureProvider {
+	return []FeatureProvider{&w.inner}
 }
