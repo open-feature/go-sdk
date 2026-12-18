@@ -3,6 +3,7 @@ package memprovider
 import (
 	"context"
 	"math"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -359,16 +360,30 @@ func TestInMemoryProvider_ContextEvaluatorError(t *testing.T) {
 
 	ctx := t.Context()
 
-	tests := map[string]openfeature.ProviderResolutionDetail{
-		"boolean": memoryProvider.BooleanEvaluation(ctx, "contextFlag", false, nil).ProviderResolutionDetail,
-		"string":  memoryProvider.StringEvaluation(ctx, "contextFlag", "default", nil).ProviderResolutionDetail,
-		"float":   memoryProvider.FloatEvaluation(ctx, "contextFlag", 1.5, nil).ProviderResolutionDetail,
-		"int":     memoryProvider.IntEvaluation(ctx, "contextFlag", 3, nil).ProviderResolutionDetail,
-		"object":  memoryProvider.ObjectEvaluation(ctx, "contextFlag", map[string]any{}, nil).ProviderResolutionDetail,
+	boolRes := memoryProvider.BooleanEvaluation(ctx, "contextFlag", false, nil)
+	stringRes := memoryProvider.StringEvaluation(ctx, "contextFlag", "default", nil)
+	floatRes := memoryProvider.FloatEvaluation(ctx, "contextFlag", 1.5, nil)
+	intRes := memoryProvider.IntEvaluation(ctx, "contextFlag", 3, nil)
+	objectDefault := map[string]any{"default": true}
+	objectRes := memoryProvider.ObjectEvaluation(ctx, "contextFlag", objectDefault, nil)
+
+	tests := map[string]struct {
+		value, want any
+		detail      openfeature.ProviderResolutionDetail
+	}{
+		"boolean": {boolRes.Value, false, boolRes.ProviderResolutionDetail},
+		"string":  {stringRes.Value, "default", stringRes.ProviderResolutionDetail},
+		"float":   {floatRes.Value, 1.5, floatRes.ProviderResolutionDetail},
+		"int":     {intRes.Value, int64(3), intRes.ProviderResolutionDetail},
+		"object":  {objectRes.Value, objectDefault, objectRes.ProviderResolutionDetail},
 	}
 
-	for name, detail := range tests {
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			if !reflect.DeepEqual(tt.value, tt.want) {
+				t.Errorf("expected default value %v, got %v", tt.want, tt.value)
+			}
+			detail := tt.detail
 			if got := detail.ResolutionDetail().ErrorCode; got != openfeature.TargetingKeyMissingCode {
 				t.Errorf("incorrect error code, expected %v, got %v", openfeature.TargetingKeyMissingCode, got)
 			}
