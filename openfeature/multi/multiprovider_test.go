@@ -363,7 +363,7 @@ func (p *eventingProvider) emitReady() {
 		ProviderName: p.Metadata().Name,
 		EventType:    of.ProviderReady,
 		ProviderEventDetails: of.ProviderEventDetails{
-			EventMetadata: make(map[string]any),
+			EventMetadata: of.EventMetadata{},
 		},
 	}
 }
@@ -373,7 +373,7 @@ func (p *eventingProvider) emitError() {
 		ProviderName: p.Metadata().Name,
 		EventType:    of.ProviderError,
 		ProviderEventDetails: of.ProviderEventDetails{
-			EventMetadata: make(map[string]any),
+			EventMetadata: of.EventMetadata{},
 		},
 	}
 }
@@ -493,7 +493,7 @@ func (p *eventingProvider) emitConfigChange() {
 		ProviderName: p.Metadata().Name,
 		EventType:    of.ProviderConfigChange,
 		ProviderEventDetails: of.ProviderEventDetails{
-			EventMetadata: make(map[string]any),
+			EventMetadata: of.EventMetadata{},
 		},
 	}
 }
@@ -1075,7 +1075,7 @@ func TestMultiProvider_FatalEventUpdatesStatus(t *testing.T) {
 		EventType: of.ProviderError,
 		ProviderEventDetails: of.ProviderEventDetails{
 			ErrorCode:     of.ProviderFatalCode,
-			EventMetadata: map[string]any{},
+			EventMetadata: of.EventMetadata{},
 		},
 	}
 
@@ -1156,7 +1156,7 @@ func TestMultiProvider_ConfigurationChangedEventForwarding(t *testing.T) {
 		e := awaitEvent(t, mp.outboundEvents, of.ProviderConfigChange)
 
 		assert.Equal(t, "flags updated", e.Message)
-		assert.Equal(t, "provider1", e.EventMetadata[MetadataProviderName])
+		assert.Equal(t, of.NewEventMetadataString("provider1"), e.EventMetadata[MetadataProviderName])
 
 		// Provider state should remain READY (not corrupted to empty string)
 		mp.providerStatusLock.Lock()
@@ -1342,7 +1342,7 @@ func newMockProviderWithEvents(ctrl *gomock.Controller, name string) *mockProvid
 			ProviderName: name,
 			EventType:    of.ProviderReady,
 			ProviderEventDetails: of.ProviderEventDetails{
-				EventMetadata: make(map[string]any),
+				EventMetadata: of.EventMetadata{},
 			},
 		}
 		return nil
@@ -1377,7 +1377,7 @@ func (m *mockProviderWithEvents) EmitEvent(eventType of.EventType, message strin
 		EventType:    eventType,
 		ProviderEventDetails: of.ProviderEventDetails{
 			Message:       message,
-			EventMetadata: make(map[string]any),
+			EventMetadata: of.EventMetadata{},
 		},
 	}
 }

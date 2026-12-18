@@ -529,11 +529,11 @@ func (p *Provider) forwardProviderEvents(workerCtx context.Context, handlers cha
 						return
 					}
 					if e.EventMetadata == nil {
-						e.EventMetadata = make(map[string]any)
+						e.EventMetadata = make(of.EventMetadata)
 					}
-					e.EventMetadata[MetadataProviderName] = name
+					e.EventMetadata[MetadataProviderName] = of.NewEventMetadataString(name)
 					if p, ok := h.(of.FeatureProvider); ok {
-						e.EventMetadata[MetadataProviderType] = p.Metadata().Name
+						e.EventMetadata[MetadataProviderType] = of.NewEventMetadataString(p.Metadata().Name)
 					}
 					select {
 					case out <- namedEvent{

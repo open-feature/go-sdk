@@ -76,8 +76,8 @@ func TestEventHandler_Eventing(t *testing.T) {
 		AddHandler(eventType, &callBack)
 
 		fCh := []string{"flagA"}
-		meta := map[string]any{
-			"key": "value",
+		meta := EventMetadata{
+			"key": NewEventMetadataString("value"),
 		}
 
 		// trigger event from provider implementation
@@ -144,8 +144,8 @@ func TestEventHandler_Eventing(t *testing.T) {
 		client.AddHandler(ProviderError, &callBack)
 
 		fCh := []string{"flagA"}
-		meta := map[string]any{
-			"key": "value",
+		meta := EventMetadata{
+			"key": NewEventMetadataString("value"),
 		}
 
 		// trigger event from provider implementation
@@ -389,7 +389,7 @@ func TestEventHandler_HandlersGetOwnEventDetails(t *testing.T) {
 	// Each handler writes to the details it receives, then reports what it saw.
 	modify := func(name string, rsp chan<- EventDetails) EventCallback {
 		callback := func(e EventDetails) {
-			e.EventMetadata[name] = true
+			e.EventMetadata[name] = NewEventMetadataBool(true)
 			e.FlagChanges[0] = name
 			rsp <- e
 		}
@@ -402,7 +402,7 @@ func TestEventHandler_HandlersGetOwnEventDetails(t *testing.T) {
 	clientRsp := make(chan EventDetails, 1)
 	NewDefaultClient().AddHandler(ProviderConfigChange, modify("client", clientRsp))
 
-	metadata := map[string]any{"source": "test"}
+	metadata := EventMetadata{"source": NewEventMetadataString("test")}
 	flagChanges := []string{"flag"}
 	eventingImpl.Invoke(Event{
 		ProviderName: "provider",
@@ -416,7 +416,7 @@ func TestEventHandler_HandlersGetOwnEventDetails(t *testing.T) {
 	for name, rsp := range map[string]chan EventDetails{"api": apiRsp, "client": clientRsp} {
 		select {
 		case details := <-rsp:
-			want := map[string]any{"source": "test", name: true}
+			want := EventMetadata{"source": NewEventMetadataString("test"), name: NewEventMetadataBool(true)}
 			if !reflect.DeepEqual(details.EventMetadata, want) {
 				t.Errorf("%s handler: got event metadata %v, want %v", name, details.EventMetadata, want)
 			}
@@ -428,7 +428,7 @@ func TestEventHandler_HandlersGetOwnEventDetails(t *testing.T) {
 		}
 	}
 
-	if !reflect.DeepEqual(metadata, map[string]any{"source": "test"}) {
+	if !reflect.DeepEqual(metadata, EventMetadata{"source": NewEventMetadataString("test")}) {
 		t.Errorf("event metadata emitted by the provider was modified: %v", metadata)
 	}
 	if !slices.Equal(flagChanges, []string{"flag"}) {
