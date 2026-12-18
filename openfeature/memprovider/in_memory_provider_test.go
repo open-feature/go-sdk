@@ -3,6 +3,7 @@ package memprovider
 import (
 	"context"
 	"math"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -333,6 +334,84 @@ func TestInMemoryProvider_NilContextEvaluatorFunc(t *testing.T) {
 	}
 	if evaluation.Reason != openfeature.StaticReason {
 		t.Errorf("incorrect reason, expected %q, got %q", openfeature.StaticReason, evaluation.Reason)
+	}
+}
+
+func TestInMemoryProvider_ContextEvaluatorError(t *testing.T) {
+	// The evaluator does not receive the caller's default value, so on failure
+	// it returns no value along with the error. The error must be kept rather
+	// than replaced by TYPE_MISMATCH.
+	evaluator := func(callerFlag InMemoryFlag, flatCtx openfeature.FlattenedContext) (any, openfeature.ProviderResolutionDetail) {
+		return nil, openfeature.ProviderResolutionDetail{
+			ResolutionError: openfeature.NewTargetingKeyMissingResolutionError("targeting key is required"),
+			Reason:          openfeature.ErrorReason,
+		}
+	}
+
+	memoryProvider := NewInMemoryProvider(map[string]InMemoryFlag{
+		"contextFlag": {
+			Key:              "contextFlag",
+			State:            Enabled,
+			DefaultVariant:   "on",
+			Variants:         map[string]any{"on": true},
+			ContextEvaluator: &evaluator,
+		},
+	})
+
+	ctx := t.Context()
+
+	boolRes := memoryProvider.BooleanEvaluation(ctx, "contextFlag", true, nil)
+	stringRes := memoryProvider.StringEvaluation(ctx, "contextFlag", "default", nil)
+	floatRes := memoryProvider.FloatEvaluation(ctx, "contextFlag", 1.5, nil)
+	intRes := memoryProvider.IntEvaluation(ctx, "contextFlag", 3, nil)
+	objectDefault := map[string]any{"default": true}
+	objectRes := memoryProvider.ObjectEvaluation(ctx, "contextFlag", objectDefault, nil)
+
+	tests := map[string]struct {
+		value, want any
+		detail      openfeature.ProviderResolutionDetail
+	}{
+		"boolean": {boolRes.Value, true, boolRes.ProviderResolutionDetail},
+		"string":  {stringRes.Value, "default", stringRes.ProviderResolutionDetail},
+		"float":   {floatRes.Value, 1.5, floatRes.ProviderResolutionDetail},
+		"int":     {intRes.Value, int64(3), intRes.ProviderResolutionDetail},
+		"object":  {objectRes.Value, objectDefault, objectRes.ProviderResolutionDetail},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if !reflect.DeepEqual(tt.value, tt.want) {
+				t.Errorf("expected default value %v, got %v", tt.want, tt.value)
+			}
+			detail := tt.detail
+			if got := detail.ResolutionDetail().ErrorCode; got != openfeature.TargetingKeyMissingCode {
+				t.Errorf("incorrect error code, expected %v, got %v", openfeature.TargetingKeyMissingCode, got)
+			}
+			if detail.Reason != openfeature.ErrorReason {
+				t.Errorf("incorrect reason, expected %v, got %v", openfeature.ErrorReason, detail.Reason)
+			}
+		})
+	}
+}
+
+func TestInMemoryProvider_ObjectEvaluationNilValueTypeMismatch(t *testing.T) {
+	// Without an evaluator error, a nil resolved value is still a TYPE_MISMATCH.
+	memoryProvider := NewInMemoryProvider(map[string]InMemoryFlag{
+		"nilFlag": {
+			Key:            "nilFlag",
+			State:          Enabled,
+			DefaultVariant: "on",
+			Variants:       map[string]any{"on": nil},
+		},
+	})
+
+	evaluation := memoryProvider.ObjectEvaluation(t.Context(), "nilFlag", "default", nil)
+
+	if evaluation.Value != "default" {
+		t.Errorf("expected default value, got %v", evaluation.Value)
+	}
+	if evaluation.ResolutionDetail().ErrorCode != openfeature.TypeMismatchCode {
+		t.Errorf("expected TYPE_MISMATCH, got %q", evaluation.ResolutionDetail().ErrorCode)
 	}
 }
 
