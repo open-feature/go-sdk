@@ -360,7 +360,7 @@ func TestInMemoryProvider_ContextEvaluatorError(t *testing.T) {
 
 	ctx := t.Context()
 
-	boolRes := memoryProvider.BooleanEvaluation(ctx, "contextFlag", false, nil)
+	boolRes := memoryProvider.BooleanEvaluation(ctx, "contextFlag", true, nil)
 	stringRes := memoryProvider.StringEvaluation(ctx, "contextFlag", "default", nil)
 	floatRes := memoryProvider.FloatEvaluation(ctx, "contextFlag", 1.5, nil)
 	intRes := memoryProvider.IntEvaluation(ctx, "contextFlag", 3, nil)
@@ -371,7 +371,7 @@ func TestInMemoryProvider_ContextEvaluatorError(t *testing.T) {
 		value, want any
 		detail      openfeature.ProviderResolutionDetail
 	}{
-		"boolean": {boolRes.Value, false, boolRes.ProviderResolutionDetail},
+		"boolean": {boolRes.Value, true, boolRes.ProviderResolutionDetail},
 		"string":  {stringRes.Value, "default", stringRes.ProviderResolutionDetail},
 		"float":   {floatRes.Value, 1.5, floatRes.ProviderResolutionDetail},
 		"int":     {intRes.Value, int64(3), intRes.ProviderResolutionDetail},
