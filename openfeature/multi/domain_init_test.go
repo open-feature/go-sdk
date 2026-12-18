@@ -84,3 +84,27 @@ func TestMultiProvider_HookedInnerDomainInit(t *testing.T) {
 	require.True(t, innerScoped.gotDomainOK)
 	require.Equal(t, "payments", innerScoped.gotDomain)
 }
+
+func TestMultiProvider_WrappedNamedProviderIsDomainScoped(t *testing.T) {
+	t.Cleanup(func() {
+		of.Shutdown()
+	})
+
+	innerScoped := &domainInitMockProvider{domainScoped: true}
+
+	source, err := NewProvider(
+		StrategyFirstMatch,
+		WithProvider("scoped", innerScoped),
+	)
+	require.NoError(t, err)
+
+	dest, err := NewProvider(
+		StrategyFirstMatch,
+		WithProvider("reused", source.Providers()[0]),
+	)
+	require.NoError(t, err)
+	require.True(t, dest.IsDomainScoped())
+
+	require.NoError(t, of.SetNamedProviderWithContextAndWait(t.Context(), "a", dest))
+	require.Error(t, of.SetNamedProviderWithContextAndWait(t.Context(), "b", dest))
+}
