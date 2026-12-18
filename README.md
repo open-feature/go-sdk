@@ -270,7 +270,7 @@ clientWithDefault := openfeature.NewDefaultClient()
 clientForCache := openfeature.NewClient("clientForCache")
 ```
 
-Providers that need the bound domain during initialization can implement `openfeature.DomainAwareStateHandler` (`InitWithDomain(ctx, evaluationContext, domain)`), which receives `""` for the default provider or the registered domain name. Providers that maintain domain-specific state and must only be bound to a single domain at a time can implement `openfeature.DomainScopedProvider` (`IsDomainScoped() bool`) so the API rejects attempts to bind the same instance to multiple domains.
+Providers implementing `openfeature.ContextAwareStateHandler` can retrieve their bound domain during `InitWithContext(ctx, evaluationContext)` via `openfeature.DomainFromContext(ctx)`, which returns `""` for the default provider or the registered domain name. Providers that maintain domain-specific state and must only be bound to a single domain at a time can implement `openfeature.DomainScopedProvider` (`IsDomainScoped() bool`) so the API rejects attempts to bind the same instance to multiple domains.
 
 ### Eventing
 

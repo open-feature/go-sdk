@@ -3,6 +3,7 @@ package openfeature
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 )
@@ -13,7 +14,7 @@ type domainTestProvider struct {
 	name           string
 	domainScoped   bool
 	initDomains    []string
-	initCtxCalls   int
+	initDomainOK   []bool
 	initLegacyCall int
 	initErr        error
 }
@@ -35,10 +36,15 @@ func (p *domainTestProvider) Init(_ EvaluationContext) error {
 
 func (p *domainTestProvider) Shutdown() {}
 
-func (p *domainTestProvider) InitWithContext(_ context.Context, _ EvaluationContext) error {
+func (p *domainTestProvider) InitWithContext(ctx context.Context, _ EvaluationContext) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.initCtxCalls++
+	domain, ok := DomainFromContext(ctx)
+	p.initDomains = append(p.initDomains, domain)
+	p.initDomainOK = append(p.initDomainOK, ok)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return p.initErr
 }
 
@@ -46,21 +52,19 @@ func (p *domainTestProvider) ShutdownWithContext(_ context.Context) error {
 	return nil
 }
 
-func (p *domainTestProvider) InitWithDomain(ctx context.Context, _ EvaluationContext, domain string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.initDomains = append(p.initDomains, domain)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return p.initErr
-}
-
 func (p *domainTestProvider) domains() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := make([]string, len(p.initDomains))
 	copy(out, p.initDomains)
+	return out
+}
+
+func (p *domainTestProvider) domainOKs() []bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]bool, len(p.initDomainOK))
+	copy(out, p.initDomainOK)
 	return out
 }
 
@@ -73,7 +77,34 @@ func resetProviderBindingsForTest(t *testing.T) {
 	})
 }
 
-func TestDomainAwareStateHandler_ReceivesBoundDomain(t *testing.T) {
+func TestDomainFromContext_Helpers(t *testing.T) {
+	if domain, ok := DomainFromContext(context.Background()); ok || domain != "" {
+		t.Fatalf("expected (\"\", false) on plain context, got (%q, %v)", domain, ok)
+	}
+
+	ctx := ContextWithDomain(context.Background(), "payments")
+	if domain, ok := DomainFromContext(ctx); !ok || domain != "payments" {
+		t.Fatalf("expected (\"payments\", true), got (%q, %v)", domain, ok)
+	}
+
+	// Must not collide with TransactionContext key.
+	evalCtx := NewEvaluationContext("user-1", map[string]any{"role": "admin"})
+	ctx = WithTransactionContext(ctx, evalCtx)
+	if domain, ok := DomainFromContext(ctx); !ok || domain != "payments" {
+		t.Fatalf("expected domain preserved alongside TransactionContext, got (%q, %v)", domain, ok)
+	}
+	if got := TransactionContext(ctx); got.TargetingKey() != "user-1" {
+		t.Fatalf("expected TransactionContext preserved alongside domain, got %q", got.TargetingKey())
+	}
+
+	// Default domain ("") still reports ok=true when explicitly attached.
+	ctx = ContextWithDomain(ctx, "")
+	if domain, ok := DomainFromContext(ctx); !ok || domain != "" {
+		t.Fatalf("expected (\"\", true) when overwritten with empty domain, got (%q, %v)", domain, ok)
+	}
+}
+
+func TestInitWithContext_ReceivesBoundDomain(t *testing.T) {
 	installIsolatedAPI(t)
 	resetProviderBindingsForTest(t)
 
@@ -87,18 +118,18 @@ func TestDomainAwareStateHandler_ReceivesBoundDomain(t *testing.T) {
 		t.Fatalf("SetNamedProviderWithContextAndWait: %v", err)
 	}
 
-	if got := defaultProv.domains(); len(got) != 1 || got[0] != "" {
-		t.Errorf("default provider InitWithDomain domains = %v, want [\"\"]", got)
+	if got, oks := defaultProv.domains(), defaultProv.domainOKs(); len(got) != 1 || got[0] != "" || !oks[0] {
+		t.Errorf("default provider domains = %v (ok=%v), want [\"\"] (ok=[true])", got, oks)
 	}
-	if got := namedProv.domains(); len(got) != 1 || got[0] != "billing" {
-		t.Errorf("named provider InitWithDomain domains = %v, want [\"billing\"]", got)
+	if got, oks := namedProv.domains(), namedProv.domainOKs(); len(got) != 1 || got[0] != "billing" || !oks[0] {
+		t.Errorf("named provider domains = %v (ok=%v), want [\"billing\"] (ok=[true])", got, oks)
 	}
-	if defaultProv.initCtxCalls != 0 || defaultProv.initLegacyCall != 0 {
-		t.Errorf("expected InitWithDomain precedence, got initCtxCalls=%d initLegacyCall=%d", defaultProv.initCtxCalls, defaultProv.initLegacyCall)
+	if defaultProv.initLegacyCall != 0 {
+		t.Errorf("expected InitWithContext precedence over Init, got initLegacyCall=%d", defaultProv.initLegacyCall)
 	}
 }
 
-func TestDomainAwareStateHandler_ErrorHandling(t *testing.T) {
+func TestInitWithContext_DomainErrorHandling(t *testing.T) {
 	t.Run("ProviderInitError propagates code and message", func(t *testing.T) {
 		p := &domainTestProvider{
 			FeatureProvider: NoopProvider{},
@@ -229,7 +260,7 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 			t.Fatal("expected error registering value-type DomainScopedProvider")
 		}
 		if len(*valueProv.initDomains) != 0 {
-			t.Errorf("InitWithDomain should not be called when binding is rejected, got %v", *valueProv.initDomains)
+			t.Errorf("InitWithContext should not be called when binding is rejected, got %v", *valueProv.initDomains)
 		}
 
 		zeroSizeProv := &domainZeroSizeScopedProvider{}
@@ -272,7 +303,43 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 		}
 	})
 
-	t.Run("terminates on self-referential untrackable scoped and unscoped containers", func(t *testing.T) {
+	t.Run("releases owned inner bindings even when wrapper clears inner slice on shutdown or replacement", func(t *testing.T) {
+		instance1 := newAPI()
+		inner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "clear-on-shutdown-inner", domainScoped: true}
+		wrapper := &clearingOnShutdownWrapper{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner}}
+
+		if err := instance1.SetProviderAndWait(t.Context(), wrapper, WithDomain("domain-a")); err != nil {
+			t.Fatalf("bind clearing wrapper: %v", err)
+		}
+		if err := instance1.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		// inner must be unbound even though wrapper.Shutdown() cleared wrapper.inners before unbind.
+		instance2 := newAPI()
+		t.Cleanup(func() { _ = instance2.Shutdown(t.Context()) })
+		if err := instance2.SetProviderAndWait(t.Context(), inner, WithDomain("domain-b")); err != nil {
+			t.Fatalf("bind inner after wrapper cleared slice on shutdown: %v", err)
+		}
+
+		// Also verify replacement releases owned inner bindings when old wrapper clears its slice.
+		inner2 := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "clear-on-replace-inner", domainScoped: true}
+		wrapper2 := &clearingOnShutdownWrapper{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner2}}
+		if err := instance2.SetProviderAndWait(t.Context(), wrapper2, WithDomain("domain-c")); err != nil {
+			t.Fatalf("bind wrapper2: %v", err)
+		}
+		wrapper2.inners = nil
+		if err := instance2.SetProviderAndWait(t.Context(), NoopProvider{}, WithDomain("domain-c")); err != nil {
+			t.Fatalf("replace wrapper2: %v", err)
+		}
+		instance3 := newAPI()
+		t.Cleanup(func() { _ = instance3.Shutdown(t.Context()) })
+		if err := instance3.SetProviderAndWait(t.Context(), inner2, WithDomain("domain-d")); err != nil {
+			t.Fatalf("bind inner2 after wrapper cleared slice before replacement: %v", err)
+		}
+	})
+
+	t.Run("terminates on self-referential untrackable containers including NaN fields", func(t *testing.T) {
 		instance := newAPI()
 		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
 
@@ -301,6 +368,19 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 		if err := instance.SetProviderAndWait(t.Context(), scopedInner, WithDomain("domain-b")); err == nil {
 			t.Fatal("expected inner scoped provider discovered inside untrackable container to reject domain-b")
 		}
+
+		nanInner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "nan-inner", domainScoped: true}
+		nanWrapper := domainSelfLoopNaNValueProvider{
+			NoopProvider: NoopProvider{},
+			score:        math.NaN(),
+			inner:        nanInner,
+		}
+		if err := instance.SetProviderAndWait(t.Context(), nanWrapper, WithDomain("domain-nan")); err != nil {
+			t.Fatalf("bind self-looping NaN value wrapper: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), nanInner, WithDomain("domain-other")); err == nil {
+			t.Fatal("expected inner scoped provider discovered via NaN value wrapper to reject domain-other")
+		}
 	})
 
 	t.Run("distinguishes wrapper and first concrete provider field sharing pointer address", func(t *testing.T) {
@@ -328,10 +408,17 @@ func (domainValueScopedProvider) IsDomainScoped() bool {
 	return true
 }
 
-func (p domainValueScopedProvider) InitWithDomain(_ context.Context, _ EvaluationContext, domain string) error {
+func (p domainValueScopedProvider) InitWithContext(ctx context.Context, _ EvaluationContext) error {
+	domain, _ := DomainFromContext(ctx)
 	*p.initDomains = append(*p.initDomains, domain)
 	return nil
 }
+
+func (domainValueScopedProvider) Shutdown() {}
+
+func (domainValueScopedProvider) Init(_ EvaluationContext) error { return nil }
+
+func (domainValueScopedProvider) ShutdownWithContext(_ context.Context) error { return nil }
 
 type domainZeroSizeScopedProvider struct {
 	NoopProvider
@@ -348,6 +435,21 @@ type domainWrapperProvider struct {
 
 func (w *domainWrapperProvider) InnerProviders() []FeatureProvider {
 	return w.inners
+}
+
+type clearingOnShutdownWrapper struct {
+	FeatureProvider
+	inners []FeatureProvider
+}
+
+func (w *clearingOnShutdownWrapper) InnerProviders() []FeatureProvider {
+	return w.inners
+}
+
+func (w *clearingOnShutdownWrapper) Init(_ EvaluationContext) error { return nil }
+
+func (w *clearingOnShutdownWrapper) Shutdown() {
+	w.inners = nil
 }
 
 type domainSelfLoopScopedValueProvider struct {
@@ -386,6 +488,16 @@ func (w domainSelfLoopUnscopedSliceWrapper) InnerProviders() []FeatureProvider {
 	out = append(out, w)
 	out = append(out, w.inners...)
 	return out
+}
+
+type domainSelfLoopNaNValueProvider struct {
+	NoopProvider
+	score float64
+	inner FeatureProvider
+}
+
+func (w domainSelfLoopNaNValueProvider) InnerProviders() []FeatureProvider {
+	return []FeatureProvider{w, w.inner}
 }
 
 type domainFirstFieldWrapper struct {

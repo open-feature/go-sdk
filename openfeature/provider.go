@@ -3,6 +3,8 @@ package openfeature
 import (
 	"context"
 	"maps"
+
+	"github.com/open-feature/go-sdk/openfeature/internal"
 )
 
 const (
@@ -86,12 +88,23 @@ type ContextAwareStateHandler interface {
 	ShutdownWithContext(ctx context.Context) error
 }
 
-// DomainAwareStateHandler is an optional interface that a FeatureProvider can implement
-// to receive the bound domain during initialization.
-// If a provider implements this interface, InitWithDomain will be called instead of
-// InitWithContext or Init, with domain set to "" for the default provider.
-type DomainAwareStateHandler interface {
-	InitWithDomain(ctx context.Context, evaluationContext EvaluationContext, domain string) error
+// ContextWithDomain returns a derived context carrying the bound provider domain.
+func ContextWithDomain(ctx context.Context, domain string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, internal.Domain, domain)
+}
+
+// DomainFromContext extracts the bound provider domain from ctx if present.
+// When called during provider initialization via ContextAwareStateHandler.InitWithContext,
+// ok is true and domain is "" for the default provider or the registered domain name.
+func DomainFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	domain, ok := ctx.Value(internal.Domain).(string)
+	return domain, ok
 }
 
 // DomainScopedProvider is an optional interface that a FeatureProvider can implement
