@@ -197,7 +197,7 @@ func WithGlobalHooks(hooks ...of.Hook) Option {
 // are provided determines the order in which the providers are registered and evaluated.
 func WithProvider(providerName string, provider of.FeatureProvider, hooks ...of.Hook) Option {
 	return func(conf *configuration) {
-		if scoped, ok := provider.(of.DomainScopedProvider); ok && scoped.IsDomainScoped() {
+		if scoped, ok := unwrapProvider(provider).(of.DomainScopedProvider); ok && scoped.IsDomainScoped() {
 			conf.isDomainScoped = true
 		}
 		conf.providers = append(conf.providers, &namedProvider{
