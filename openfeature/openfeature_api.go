@@ -19,17 +19,25 @@ type providerBindingEntry struct {
 	domain   string
 }
 
-// providerBindings is a global registry mapping provider pointer identity (uintptr) to the API
+// providerBindingKeyType uniquely identifies a pointer-type provider by combining its concrete
+// reflect.Type with its pointer address. Including the concrete type prevents a wrapper struct
+// and its first field (which share the same memory address) from colliding in providerBindings.
+type providerBindingKeyType struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
+// providerBindings is a global registry mapping provider identity (concrete type + uintptr) to the API
 // instance it is currently bound to. This enforces spec requirement 1.8.4: a provider instance
 // SHOULD NOT be bound to more than one API instance simultaneously.
 //
-// uintptr keys are used (instead of FeatureProvider interface keys) because FeatureProvider
+// providerBindingKeyType keys are used (instead of FeatureProvider interface keys) because FeatureProvider
 // implementations may contain unhashable fields (e.g. maps or slices), which would panic if
 // used as map keys.
 //
 // Lock ordering: always acquire evaluationAPI.mu before providerBindingsMu to avoid deadlocks.
 var (
-	providerBindings      = make(map[uintptr]*providerBindingEntry)
+	providerBindings      = make(map[providerBindingKeyType]*providerBindingEntry)
 	providerBindingsMu    sync.Mutex
 	errNilProvider        = errors.New("provider cannot be set to nil")
 	errNilDefaultProvider = errors.New("default provider cannot be set to nil")
@@ -42,15 +50,15 @@ var (
 //   - Value-type providers are skipped — they lack stable pointer identity.
 //   - Pointers to zero-size types (e.g. *NoopProvider) are skipped — Go's allocator reuses the
 //     same "zerobase" address for all zero-size allocations, making such pointers indistinguishable.
-func providerBindingKey(provider FeatureProvider) (uintptr, bool) {
+func providerBindingKey(provider FeatureProvider) (providerBindingKeyType, bool) {
 	rv := reflect.ValueOf(provider)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
-		return 0, false
+		return providerBindingKeyType{}, false
 	}
 	if rv.Type().Elem().Size() == 0 {
-		return 0, false
+		return providerBindingKeyType{}, false
 	}
-	return rv.Pointer(), true
+	return providerBindingKeyType{typ: rv.Type(), ptr: rv.Pointer()}, true
 }
 
 func isDomainScoped(provider FeatureProvider) bool {

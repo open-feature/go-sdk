@@ -71,7 +71,7 @@ func resetProviderBindingsForTest(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		providerBindingsMu.Lock()
-		providerBindings = make(map[uintptr]*providerBindingEntry)
+		providerBindings = make(map[providerBindingKeyType]*providerBindingEntry)
 		providerBindingsMu.Unlock()
 	})
 }
@@ -272,6 +272,42 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 			t.Fatalf("expected unscoped value provider to succeed, got: %v", err)
 		}
 	})
+
+	t.Run("distinguishes wrapper and first-field provider sharing same address", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		w := &domainFirstFieldWrapper{
+			inner: domainTestProvider{FeatureProvider: NoopProvider{}, name: "inner-scoped", domainScoped: true},
+		}
+
+		if err := instance.SetProviderAndWait(t.Context(), &w.inner, WithDomain("domain-a")); err != nil {
+			t.Fatalf("SetProviderAndWait inner domain-a: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), w, WithDomain("domain-b")); err != nil {
+			t.Fatalf("SetProviderAndWait wrapper domain-b: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), &w.inner, WithDomain("domain-b")); err == nil {
+			t.Fatal("expected error binding inner provider to domain-b while bound to domain-a")
+		}
+		// Replacing the wrapper on domain-b must not unbind &w.inner from domain-a.
+		other := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "other"}
+		if err := instance.SetProviderAndWait(t.Context(), other, WithDomain("domain-b")); err != nil {
+			t.Fatalf("SetProviderAndWait other domain-b: %v", err)
+		}
+		if err := instance.SetProviderAndWait(t.Context(), &w.inner, WithDomain("domain-c")); err == nil {
+			t.Fatal("expected error binding inner provider to domain-c while still bound to domain-a")
+		}
+	})
+}
+
+type domainFirstFieldWrapper struct {
+	inner domainTestProvider
+	NoopProvider
+}
+
+func (*domainFirstFieldWrapper) Metadata() Metadata {
+	return Metadata{Name: "first-field-wrapper"}
 }
 
 type domainValueScopedProvider struct {
