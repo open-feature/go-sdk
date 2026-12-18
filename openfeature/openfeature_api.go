@@ -16,19 +16,28 @@ import (
 type providerBindingEntry struct {
 	provider FeatureProvider
 	api      *EvaluationAPI
+	domain   string
 }
 
-// providerBindings is a global registry mapping provider pointer identity (uintptr) to the API
+// providerBindingKeyType uniquely identifies a pointer-type provider by combining its concrete
+// reflect.Type with its pointer address. Including the concrete type prevents a wrapper struct
+// and its first field (which share the same memory address) from colliding in providerBindings.
+type providerBindingKeyType struct {
+	typ reflect.Type
+	ptr uintptr
+}
+
+// providerBindings is a global registry mapping provider identity (concrete type + uintptr) to the API
 // instance it is currently bound to. This enforces spec requirement 1.8.4: a provider instance
 // SHOULD NOT be bound to more than one API instance simultaneously.
 //
-// uintptr keys are used (instead of FeatureProvider interface keys) because FeatureProvider
+// providerBindingKeyType keys are used (instead of FeatureProvider interface keys) because FeatureProvider
 // implementations may contain unhashable fields (e.g. maps or slices), which would panic if
 // used as map keys.
 //
 // Lock ordering: always acquire evaluationAPI.mu before providerBindingsMu to avoid deadlocks.
 var (
-	providerBindings      = make(map[uintptr]*providerBindingEntry)
+	providerBindings      = make(map[providerBindingKeyType]*providerBindingEntry)
 	providerBindingsMu    sync.Mutex
 	errNilProvider        = errors.New("provider cannot be set to nil")
 	errNilDefaultProvider = errors.New("default provider cannot be set to nil")
@@ -41,32 +50,49 @@ var (
 //   - Value-type providers are skipped — they lack stable pointer identity.
 //   - Pointers to zero-size types (e.g. *NoopProvider) are skipped — Go's allocator reuses the
 //     same "zerobase" address for all zero-size allocations, making such pointers indistinguishable.
-func providerBindingKey(provider FeatureProvider) (uintptr, bool) {
+func providerBindingKey(provider FeatureProvider) (providerBindingKeyType, bool) {
 	rv := reflect.ValueOf(provider)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
-		return 0, false
+		return providerBindingKeyType{}, false
 	}
 	if rv.Type().Elem().Size() == 0 {
-		return 0, false
+		return providerBindingKeyType{}, false
 	}
-	return rv.Pointer(), true
+	return providerBindingKeyType{typ: rv.Type(), ptr: rv.Pointer()}, true
 }
 
-// bindProvider registers provider as bound to apiInst. Returns an error if the provider is already
-// bound to a different API instance (spec 1.8.4). Must be called with apiInst.mu write-locked.
-func bindProvider(provider FeatureProvider, apiInst *EvaluationAPI) error {
+func isDomainScoped(provider FeatureProvider) bool {
+	scoped, ok := provider.(DomainScopedProvider)
+	return ok && scoped.IsDomainScoped()
+}
+
+// bindProvider registers provider as bound to apiInst and domain. Returns an error if the provider
+// is already bound to a different API instance (spec 1.8.4) or if a domain-scoped provider is
+// already bound to a different domain (spec 1.1.8.1 / 2.4.3). Must be called with apiInst.mu write-locked.
+func bindProvider(provider FeatureProvider, apiInst *EvaluationAPI, domain string) error {
 	key, ok := providerBindingKey(provider)
 	if !ok {
+		if isDomainScoped(provider) {
+			return fmt.Errorf(
+				"domain-scoped provider %q must be a pointer to a non-zero-sized type so its binding identity can be tracked",
+				provider.Metadata().Name,
+			)
+		}
 		return nil
 	}
 
 	providerBindingsMu.Lock()
 	defer providerBindingsMu.Unlock()
 
-	if entry, exists := providerBindings[key]; exists && entry.api != apiInst {
-		return fmt.Errorf("provider %q is already bound to a different API instance", provider.Metadata().Name)
+	if entry, exists := providerBindings[key]; exists {
+		if entry.api != apiInst {
+			return fmt.Errorf("provider %q is already bound to a different API instance", provider.Metadata().Name)
+		}
+		if isDomainScoped(provider) && entry.domain != domain {
+			return fmt.Errorf("domain-scoped provider %q is already bound to domain %q", provider.Metadata().Name, entry.domain)
+		}
 	}
-	providerBindings[key] = &providerBindingEntry{provider: provider, api: apiInst}
+	providerBindings[key] = &providerBindingEntry{provider: provider, api: apiInst, domain: domain}
 	return nil
 }
 
@@ -205,7 +231,7 @@ func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvide
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if err := bindProvider(provider, a); err != nil {
+	if err := bindProvider(provider, a, ""); err != nil {
 		return nil, err
 	}
 
@@ -232,7 +258,7 @@ func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, pr
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if err := bindProvider(provider, a); err != nil {
+	if err := bindProvider(provider, a, domain); err != nil {
 		return nil, err
 	}
 
@@ -257,7 +283,7 @@ func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider 
 
 	// Initialize new provider async. The caller may wait on the channel.
 	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, domain string) {
-		event, err := initializerWithContext(ctx, provider, evalCtx)
+		event, err := initializerWithContextAndDomain(ctx, provider, evalCtx, domain)
 		executor.triggerEvent(event, provider)
 
 		if err != nil {
@@ -459,10 +485,14 @@ func (a *EvaluationAPI) getProvider() FeatureProvider {
 	return a.defaultProvider
 }
 
-// initializerWithContext is a context-aware helper to execute provider initialization and generate appropriate event for the initialization
-// If the provider implements ContextAwareStateHandler, InitWithContext is called; otherwise, Init is called for backward compatibility.
-// It also returns an error if the initialization resulted in an error or if the context is cancelled.
+// initializerWithContext is a context-aware helper to execute provider initialization without a domain.
 func initializerWithContext(ctx context.Context, provider FeatureProvider, evalCtx EvaluationContext) (Event, error) {
+	return initializerWithContextAndDomain(ctx, provider, evalCtx, "")
+}
+
+// initializerWithContextAndDomain executes provider initialization, attaching domain to ctx
+// via contextWithDomain when invoking ContextAwareStateHandler.InitWithContext.
+func initializerWithContextAndDomain(ctx context.Context, provider FeatureProvider, evalCtx EvaluationContext, domain string) (Event, error) {
 	event := Event{
 		ProviderName: provider.Metadata().Name,
 		EventType:    ProviderReady,
@@ -473,7 +503,7 @@ func initializerWithContext(ctx context.Context, provider FeatureProvider, evalC
 
 	// Check for context-aware handler first
 	if contextHandler, ok := provider.(ContextAwareStateHandler); ok {
-		err := contextHandler.InitWithContext(ctx, evalCtx)
+		err := contextHandler.InitWithContext(contextWithDomain(ctx, domain), evalCtx)
 		if err != nil {
 			event.EventType = ProviderError
 
