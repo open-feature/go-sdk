@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -140,11 +141,13 @@ func (i *InMemoryProvider) ObjectEvaluation(ctx context.Context, flag string, de
 	resolveFlag, detail := memoryFlag.Resolve(defaultValue, flatCtx)
 
 	var result any
-	if resolveFlag != nil {
+	// A disabled flag resolves to the caller's default, whatever its type.
+	if detail.Reason == openfeature.DisabledReason || isObject(resolveFlag) {
 		result = resolveFlag
 	} else {
 		result = defaultValue
 		detail.Reason = openfeature.ErrorReason
+		detail.Variant = ""
 		detail.ResolutionError = openfeature.NewTypeMismatchResolutionError("incorrect type association")
 	}
 
@@ -302,8 +305,27 @@ func genericResolve[T comparable](value any, defaultValue T, detail *openfeature
 
 	// If no conversion worked, return error
 	detail.Reason = openfeature.ErrorReason
+	detail.Variant = ""
 	detail.ResolutionError = openfeature.NewTypeMismatchResolutionError("incorrect type association")
 	return defaultValue
+}
+
+// isObject reports whether value can be returned from an object evaluation.
+// Scalars (booleans, strings and numbers) have their own typed evaluations, so
+// resolving one as an object is a type mismatch.
+func isObject(value any) bool {
+	if value == nil {
+		return false
+	}
+	switch reflect.TypeOf(value).Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		return false
+	default:
+		return true
+	}
 }
 
 // Type Definitions for InMemoryProvider flag
@@ -322,6 +344,15 @@ type InMemoryFlag struct {
 	DefaultVariant   string
 	Variants         map[string]any
 	ContextEvaluator ContextEvaluator
+
+	metadata openfeature.FlagMetadata
+}
+
+// WithFlagMetadata returns a copy of the flag with the given flag metadata
+// included in its resolutions.
+func (flag InMemoryFlag) WithFlagMetadata(metadata openfeature.FlagMetadata) InMemoryFlag {
+	flag.metadata = maps.Clone(metadata)
+	return flag
 }
 
 func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.FlattenedContext) (
@@ -330,7 +361,8 @@ func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.Flattene
 	// check the state
 	if flag.State == Disabled {
 		return defaultValue, openfeature.ProviderResolutionDetail{
-			Reason: openfeature.DisabledReason,
+			Reason:       openfeature.DisabledReason,
+			FlagMetadata: maps.Clone(flag.metadata),
 		}
 	}
 
@@ -338,14 +370,20 @@ func (flag *InMemoryFlag) Resolve(defaultValue any, flatCtx openfeature.Flattene
 	// ContextEvaluator is a pointer to a func, so guard against both a nil
 	// pointer and a non-nil pointer to a nil func before dereferencing.
 	if flag.ContextEvaluator != nil && *flag.ContextEvaluator != nil {
-		return (*flag.ContextEvaluator)(*flag, flatCtx)
+		value, detail := (*flag.ContextEvaluator)(*flag, flatCtx)
+		if detail.FlagMetadata == nil {
+			detail.FlagMetadata = flag.metadata
+		}
+		detail.FlagMetadata = maps.Clone(detail.FlagMetadata)
+		return value, detail
 	}
 
 	// fallback to evaluation
 
 	return flag.Variants[flag.DefaultVariant], openfeature.ProviderResolutionDetail{
-		Reason:  openfeature.StaticReason,
-		Variant: flag.DefaultVariant,
+		Reason:       openfeature.StaticReason,
+		Variant:      flag.DefaultVariant,
+		FlagMetadata: maps.Clone(flag.metadata),
 	}
 }
 
