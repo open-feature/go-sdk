@@ -773,6 +773,47 @@ func TestForNilProviders(t *testing.T) {
 	}
 }
 
+// uncomparableProvider is a value-type provider whose map field makes it
+// uncomparable with ==, which is legal for a FeatureProvider implementation.
+type uncomparableProvider struct {
+	NoopProvider
+	flags    map[string]bool
+	shutdown chan any
+}
+
+func (p uncomparableProvider) Init(EvaluationContext) error { return nil }
+
+func (p uncomparableProvider) Shutdown() { p.shutdown <- "" }
+
+// Replacing an uncomparable value-type provider must neither panic nor skip
+// the shutdown of the replaced provider.
+func TestReplaceUncomparableProvider(t *testing.T) {
+	tests := map[string][]APIOption{
+		"default provider": nil,
+		"domain provider":  {WithDomain("domain")},
+	}
+
+	for name, opts := range tests {
+		t.Run(name, func(t *testing.T) {
+			api := newAPI()
+			t.Cleanup(func() { _ = api.Shutdown(t.Context()) })
+
+			oldProvider := uncomparableProvider{flags: map[string]bool{"old": true}, shutdown: make(chan any, 1)}
+			newProvider := uncomparableProvider{flags: map[string]bool{"new": true}, shutdown: make(chan any, 1)}
+
+			if err := api.SetProviderAndWait(t.Context(), oldProvider, opts...); err != nil {
+				t.Fatalf("setting the first provider: %v", err)
+			}
+			if err := api.SetProviderAndWait(t.Context(), newProvider, opts...); err != nil {
+				t.Fatalf("replacing the provider: %v", err)
+			}
+
+			expectChannelReceive(t, oldProvider.shutdown, "the replaced provider was not shut down")
+			expectTimeout(t, newProvider.shutdown, "the current provider was shut down")
+		})
+	}
+}
+
 func use(vals ...any) {
 	for _, val := range vals {
 		_ = val
