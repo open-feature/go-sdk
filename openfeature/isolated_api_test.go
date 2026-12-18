@@ -67,7 +67,7 @@ func TestIsolatedAPI_SingletonDoesNotAffectInstance(t *testing.T) {
 func TestRequirement_1_8_4_CrossInstanceBinding(t *testing.T) {
 	t.Cleanup(func() {
 		providerBindingsMu.Lock()
-		providerBindings = make(map[providerBindingID]*providerBindingEntry)
+		providerBindings = make(map[uintptr]*providerBindingEntry)
 		providerBindingsMu.Unlock()
 	})
 
@@ -92,7 +92,7 @@ func TestRequirement_1_8_4_CrossInstanceBinding(t *testing.T) {
 func TestRequirement_1_8_4_ProviderReleasedAfterReplacement(t *testing.T) {
 	t.Cleanup(func() {
 		providerBindingsMu.Lock()
-		providerBindings = make(map[providerBindingID]*providerBindingEntry)
+		providerBindings = make(map[uintptr]*providerBindingEntry)
 		providerBindingsMu.Unlock()
 	})
 
@@ -125,7 +125,7 @@ func TestRequirement_1_8_4_ProviderReleasedAfterReplacement(t *testing.T) {
 func TestRequirement_1_8_4_SameInstanceMultipleDomains(t *testing.T) {
 	t.Cleanup(func() {
 		providerBindingsMu.Lock()
-		providerBindings = make(map[providerBindingID]*providerBindingEntry)
+		providerBindings = make(map[uintptr]*providerBindingEntry)
 		providerBindingsMu.Unlock()
 	})
 
@@ -148,7 +148,7 @@ func TestRequirement_1_8_4_SameInstanceMultipleDomains(t *testing.T) {
 func TestRequirement_1_8_4_ReleasedOnShutdown(t *testing.T) {
 	t.Cleanup(func() {
 		providerBindingsMu.Lock()
-		providerBindings = make(map[providerBindingID]*providerBindingEntry)
+		providerBindings = make(map[uintptr]*providerBindingEntry)
 		providerBindingsMu.Unlock()
 	})
 

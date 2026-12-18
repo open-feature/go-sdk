@@ -88,11 +88,8 @@ type ContextAwareStateHandler interface {
 	ShutdownWithContext(ctx context.Context) error
 }
 
-// ContextWithDomain returns a derived context carrying the bound provider domain.
-func ContextWithDomain(ctx context.Context, domain string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+// contextWithDomain returns a derived context carrying the bound provider domain.
+func contextWithDomain(ctx context.Context, domain string) context.Context {
 	return context.WithValue(ctx, internal.Domain, domain)
 }
 
@@ -100,9 +97,6 @@ func ContextWithDomain(ctx context.Context, domain string) context.Context {
 // When called during provider initialization via ContextAwareStateHandler.InitWithContext,
 // ok is true and domain is "" for the default provider or the registered domain name.
 func DomainFromContext(ctx context.Context) (string, bool) {
-	if ctx == nil {
-		return "", false
-	}
 	domain, ok := ctx.Value(internal.Domain).(string)
 	return domain, ok
 }

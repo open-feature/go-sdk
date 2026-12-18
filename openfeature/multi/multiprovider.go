@@ -51,6 +51,7 @@ type (
 		workerGroup        sync.WaitGroup
 		shutdownFunc       context.CancelFunc
 		globalHooks        []of.Hook
+		isDomainScoped     bool
 	}
 
 	// NamedProvider extends [of.FeatureProvider] by adding a unique provider name.
@@ -86,6 +87,7 @@ type (
 		hooks            []of.Hook
 		providers        []*namedProvider
 		customComparator Comparator
+		isDomainScoped   bool
 	}
 
 	// namedEventHandler is a wrapper around an [of.EventHandler] that includes the provider name.
@@ -195,6 +197,9 @@ func WithGlobalHooks(hooks ...of.Hook) Option {
 // are provided determines the order in which the providers are registered and evaluated.
 func WithProvider(providerName string, provider of.FeatureProvider, hooks ...of.Hook) Option {
 	return func(conf *configuration) {
+		if scoped, ok := provider.(of.DomainScopedProvider); ok && scoped.IsDomainScoped() {
+			conf.isDomainScoped = true
+		}
 		conf.providers = append(conf.providers, &namedProvider{
 			name:            providerName,
 			FeatureProvider: provider,
@@ -275,6 +280,7 @@ func NewProvider(evaluationStrategy EvaluationStrategy, options ...Option) (*Pro
 		overallStatus:  of.NotReadyState,
 		providerStatus: make(map[string]of.State, len(providers)),
 		globalHooks:    append(config.hooks, collectedHooks...),
+		isDomainScoped: config.isDomainScoped,
 	}
 
 	var strategy StrategyFn[FlagTypes]
@@ -357,25 +363,11 @@ func (p *Provider) Init(evalCtx of.EvaluationContext) error {
 
 // IsDomainScoped reports whether any inner provider declares itself domain-scoped.
 func (p *Provider) IsDomainScoped() bool {
-	for _, provider := range p.providers {
-		if scoped, ok := tryAs[of.DomainScopedProvider](provider); ok && scoped.IsDomainScoped() {
-			return true
-		}
-	}
-	return false
-}
-
-// InnerProviders returns the unwrapped providers wrapped by this multi-provider.
-func (p *Provider) InnerProviders() []of.FeatureProvider {
-	out := make([]of.FeatureProvider, 0, len(p.providers))
-	for _, provider := range p.providers {
-		out = append(out, unwrapProvider(provider))
-	}
-	return out
+	return p.isDomainScoped
 }
 
 // InitWithContext will run the initialize method for all internal [of.FeatureProvider] instances and aggregate any errors.
-// Any bound domain carried by ctx (via [of.ContextWithDomain]) is forwarded automatically to inner
+// Any bound domain carried by ctx is forwarded automatically to inner
 // providers implementing [of.ContextAwareStateHandler].
 //
 // A failed initialization leaves the provider in ERROR and keeps the inner providers and the event

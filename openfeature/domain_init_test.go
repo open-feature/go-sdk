@@ -3,7 +3,6 @@ package openfeature
 import (
 	"context"
 	"errors"
-	"math"
 	"sync"
 	"testing"
 )
@@ -72,17 +71,17 @@ func resetProviderBindingsForTest(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
 		providerBindingsMu.Lock()
-		providerBindings = make(map[providerBindingID]*providerBindingEntry)
+		providerBindings = make(map[uintptr]*providerBindingEntry)
 		providerBindingsMu.Unlock()
 	})
 }
 
 func TestDomainFromContext_Helpers(t *testing.T) {
-	if domain, ok := DomainFromContext(context.Background()); ok || domain != "" {
+	if domain, ok := DomainFromContext(t.Context()); ok || domain != "" {
 		t.Fatalf("expected (\"\", false) on plain context, got (%q, %v)", domain, ok)
 	}
 
-	ctx := ContextWithDomain(context.Background(), "payments")
+	ctx := contextWithDomain(t.Context(), "payments")
 	if domain, ok := DomainFromContext(ctx); !ok || domain != "payments" {
 		t.Fatalf("expected (\"payments\", true), got (%q, %v)", domain, ok)
 	}
@@ -98,7 +97,7 @@ func TestDomainFromContext_Helpers(t *testing.T) {
 	}
 
 	// Default domain ("") still reports ok=true when explicitly attached.
-	ctx = ContextWithDomain(ctx, "")
+	ctx = contextWithDomain(ctx, "")
 	if domain, ok := DomainFromContext(ctx); !ok || domain != "" {
 		t.Fatalf("expected (\"\", true) when overwritten with empty domain, got (%q, %v)", domain, ok)
 	}
@@ -271,130 +270,6 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 		// Unscoped value providers remain supported.
 		if err := instance.SetProviderAndWait(t.Context(), NoopProvider{}, WithDomain("domain-a")); err != nil {
 			t.Fatalf("expected unscoped value provider to succeed, got: %v", err)
-		}
-	})
-
-	t.Run("tracks wrapped inner domain-scoped providers across wrappers and releases them", func(t *testing.T) {
-		instance := newAPI()
-		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
-
-		inner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "shared-inner", domainScoped: true}
-		w1 := &domainWrapperProvider{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner}}
-		w2 := &domainWrapperProvider{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner}}
-
-		if err := instance.SetProviderAndWait(t.Context(), w1, WithDomain("domain-a")); err != nil {
-			t.Fatalf("bind w1 to domain-a: %v", err)
-		}
-		if err := instance.SetProviderAndWait(t.Context(), w2, WithDomain("domain-b")); err == nil {
-			t.Fatal("expected error binding distinct wrapper with same inner scoped provider to domain-b")
-		}
-		// Replacing w1 on domain-a releases inner, allowing w2 to bind domain-b.
-		if err := instance.SetProviderAndWait(t.Context(), &domainTestProvider{FeatureProvider: NoopProvider{}, name: "other"}, WithDomain("domain-a")); err != nil {
-			t.Fatalf("replace domain-a: %v", err)
-		}
-		if err := instance.SetProviderAndWait(t.Context(), w2, WithDomain("domain-b")); err != nil {
-			t.Fatalf("bind w2 to domain-b after release: %v", err)
-		}
-		if err := instance.Shutdown(t.Context()); err != nil {
-			t.Fatalf("Shutdown: %v", err)
-		}
-		if err := instance.SetProviderAndWait(t.Context(), w1, WithDomain("domain-c")); err != nil {
-			t.Fatalf("bind w1 after Shutdown: %v", err)
-		}
-	})
-
-	t.Run("releases owned inner bindings even when wrapper clears inner slice on shutdown or replacement", func(t *testing.T) {
-		instance1 := newAPI()
-		inner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "clear-on-shutdown-inner", domainScoped: true}
-		wrapper := &clearingOnShutdownWrapper{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner}}
-
-		if err := instance1.SetProviderAndWait(t.Context(), wrapper, WithDomain("domain-a")); err != nil {
-			t.Fatalf("bind clearing wrapper: %v", err)
-		}
-		if err := instance1.Shutdown(t.Context()); err != nil {
-			t.Fatalf("Shutdown: %v", err)
-		}
-
-		// inner must be unbound even though wrapper.Shutdown() cleared wrapper.inners before unbind.
-		instance2 := newAPI()
-		t.Cleanup(func() { _ = instance2.Shutdown(t.Context()) })
-		if err := instance2.SetProviderAndWait(t.Context(), inner, WithDomain("domain-b")); err != nil {
-			t.Fatalf("bind inner after wrapper cleared slice on shutdown: %v", err)
-		}
-
-		// Also verify replacement releases owned inner bindings when old wrapper clears its slice.
-		inner2 := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "clear-on-replace-inner", domainScoped: true}
-		wrapper2 := &clearingOnShutdownWrapper{FeatureProvider: NoopProvider{}, inners: []FeatureProvider{inner2}}
-		if err := instance2.SetProviderAndWait(t.Context(), wrapper2, WithDomain("domain-c")); err != nil {
-			t.Fatalf("bind wrapper2: %v", err)
-		}
-		wrapper2.inners = nil
-		if err := instance2.SetProviderAndWait(t.Context(), NoopProvider{}, WithDomain("domain-c")); err != nil {
-			t.Fatalf("replace wrapper2: %v", err)
-		}
-		instance3 := newAPI()
-		t.Cleanup(func() { _ = instance3.Shutdown(t.Context()) })
-		if err := instance3.SetProviderAndWait(t.Context(), inner2, WithDomain("domain-d")); err != nil {
-			t.Fatalf("bind inner2 after wrapper cleared slice before replacement: %v", err)
-		}
-	})
-
-	t.Run("terminates on self-referential untrackable containers including NaN fields", func(t *testing.T) {
-		instance := newAPI()
-		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
-
-		innerCalls := 0
-		selfScopedVal := domainSelfLoopScopedValueProvider{innerCalls: &innerCalls}
-		if err := instance.SetProviderAndWait(t.Context(), selfScopedVal, WithDomain("domain-a")); err == nil {
-			t.Fatal("expected error registering self-referential value DomainScopedProvider")
-		}
-		if innerCalls != 0 {
-			t.Errorf("expected untrackable scoped node to be rejected before InnerProviders() expansion, got %d calls", innerCalls)
-		}
-
-		selfScopedZero := &domainSelfLoopScopedZeroSizeProvider{}
-		if err := instance.SetProviderAndWait(t.Context(), selfScopedZero, WithDomain("domain-a")); err == nil {
-			t.Fatal("expected error registering self-referential zero-size DomainScopedProvider")
-		}
-
-		scopedInner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "loop-inner", domainScoped: true}
-		sliceWrapper := domainSelfLoopUnscopedSliceWrapper{
-			NoopProvider: NoopProvider{},
-			inners:       []FeatureProvider{scopedInner},
-		}
-		if err := instance.SetProviderAndWait(t.Context(), sliceWrapper, WithDomain("domain-a")); err != nil {
-			t.Fatalf("bind self-looping unscoped slice wrapper to domain-a: %v", err)
-		}
-		if err := instance.SetProviderAndWait(t.Context(), scopedInner, WithDomain("domain-b")); err == nil {
-			t.Fatal("expected inner scoped provider discovered inside untrackable container to reject domain-b")
-		}
-
-		nanInner := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "nan-inner", domainScoped: true}
-		nanWrapper := domainSelfLoopNaNValueProvider{
-			NoopProvider: NoopProvider{},
-			score:        math.NaN(),
-			inner:        nanInner,
-		}
-		if err := instance.SetProviderAndWait(t.Context(), nanWrapper, WithDomain("domain-nan")); err != nil {
-			t.Fatalf("bind self-looping NaN value wrapper: %v", err)
-		}
-		if err := instance.SetProviderAndWait(t.Context(), nanInner, WithDomain("domain-other")); err == nil {
-			t.Fatal("expected inner scoped provider discovered via NaN value wrapper to reject domain-other")
-		}
-	})
-
-	t.Run("distinguishes wrapper and first concrete provider field sharing pointer address", func(t *testing.T) {
-		instance := newAPI()
-		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
-
-		w := &domainFirstFieldWrapper{
-			inner: domainTestProvider{FeatureProvider: NoopProvider{}, name: "first-field-inner", domainScoped: true},
-		}
-		if err := instance.SetProviderAndWait(t.Context(), w, WithDomain("domain-a")); err != nil {
-			t.Fatalf("bind first-field wrapper to domain-a: %v", err)
-		}
-		if err := instance.SetProviderAndWait(t.Context(), w, WithDomain("domain-b")); err == nil {
-			t.Fatal("expected error binding wrapper with domain-scoped first field to second domain")
 		}
 	})
 }
