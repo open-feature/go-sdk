@@ -127,7 +127,8 @@ func collectTrackedProviders(root FeatureProvider, rejectUntrackableScoped bool)
 					continue
 				}
 				seenZeroSize[rv.Type()] = struct{}{}
-			} else if rv.Comparable() {
+			} else if rv.Comparable() && cur == cur {
+				// cur == cur guards against comparable types containing NaN floats, which never equal themselves.
 				if _, seen := seenComparable[cur]; seen {
 					continue
 				}
@@ -274,10 +275,10 @@ func (a *EvaluationAPI) SetProviderAndWait(ctx context.Context, provider Feature
 	}
 }
 
-// unbindIfUnreferenced removes oldProvider (and any unreferenced wrapped inner providers) from the
-// global binding registry if no longer referenced (as default or named provider) by this API instance.
+// unbindUnusedProvidersLocked removes any binding registry entry owned by this API instance
+// that is no longer referenced (as default or named provider).
 // Must be called with a.mu held.
-func (a *EvaluationAPI) unbindIfUnreferenced(oldProvider FeatureProvider) {
+func (a *EvaluationAPI) unbindUnusedProvidersLocked() {
 	referenced := make(map[providerBindingID]struct{})
 	addReferenced := func(root FeatureProvider) {
 		targets, _ := collectTrackedProviders(root, false)
@@ -291,17 +292,15 @@ func (a *EvaluationAPI) unbindIfUnreferenced(oldProvider FeatureProvider) {
 		addReferenced(p)
 	}
 
-	oldTargets, _ := collectTrackedProviders(oldProvider, false)
-
 	providerBindingsMu.Lock()
 	defer providerBindingsMu.Unlock()
 
-	for _, target := range oldTargets {
-		if _, stillUsed := referenced[target.key]; stillUsed {
+	for key, entry := range providerBindings {
+		if entry.api != a {
 			continue
 		}
-		if entry, exists := providerBindings[target.key]; exists && entry.api == a {
-			delete(providerBindings, target.key)
+		if _, stillUsed := referenced[key]; !stillUsed {
+			delete(providerBindings, key)
 		}
 	}
 }
@@ -326,9 +325,9 @@ func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvide
 
 	a.shutdownOld(ctx, oldProvider)
 
-	// Unbind the old provider if it is no longer referenced by this API instance.
+	// Unbind any providers no longer referenced by this API instance.
 	if oldProvider != nil {
-		a.unbindIfUnreferenced(oldProvider)
+		a.unbindUnusedProvidersLocked()
 	}
 
 	return a.initNew(ctx, "", provider), nil
@@ -354,9 +353,9 @@ func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, pr
 
 	a.shutdownOld(ctx, oldProvider)
 
-	// Unbind the old provider if it is no longer referenced by this API instance.
+	// Unbind any providers no longer referenced by this API instance.
 	if oldProvider != nil {
-		a.unbindIfUnreferenced(oldProvider)
+		a.unbindUnusedProvidersLocked()
 	}
 
 	return a.initNew(ctx, domain, provider), nil
@@ -524,25 +523,16 @@ func (a *EvaluationAPI) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// unbindAllProvidersLocked releases all provider bindings. Must be called with a.mu held (any level).
-// Acquires providerBindingsMu once for the entire operation to avoid repeated lock acquisitions
-// and to prevent panics from using unhashable FeatureProvider values as map keys.
+// unbindAllProvidersLocked releases all provider bindings owned by this API instance.
+// Must be called with a.mu held.
 func (a *EvaluationAPI) unbindAllProvidersLocked() {
 	providerBindingsMu.Lock()
 	defer providerBindingsMu.Unlock()
 
-	deleteIfOwned := func(root FeatureProvider) {
-		targets, _ := collectTrackedProviders(root, false)
-		for _, target := range targets {
-			if entry, exists := providerBindings[target.key]; exists && entry.api == a {
-				delete(providerBindings, target.key)
-			}
+	for key, entry := range providerBindings {
+		if entry.api == a {
+			delete(providerBindings, key)
 		}
-	}
-
-	deleteIfOwned(a.defaultProvider)
-	for _, p := range a.domainProviders {
-		deleteIfOwned(p)
 	}
 }
 
@@ -575,8 +565,8 @@ func initializerWithContext(ctx context.Context, provider FeatureProvider, evalC
 	return initializerWithContextAndDomain(ctx, provider, evalCtx, "")
 }
 
-// initializerWithContextAndDomain executes provider initialization with precedence:
-// DomainAwareStateHandler.InitWithDomain > ContextAwareStateHandler.InitWithContext > StateHandler.Init.
+// initializerWithContextAndDomain executes provider initialization, attaching domain to ctx
+// via ContextWithDomain when invoking ContextAwareStateHandler.InitWithContext.
 func initializerWithContextAndDomain(ctx context.Context, provider FeatureProvider, evalCtx EvaluationContext, domain string) (Event, error) {
 	event := Event{
 		ProviderName: provider.Metadata().Name,
@@ -586,17 +576,9 @@ func initializerWithContextAndDomain(ctx context.Context, provider FeatureProvid
 		},
 	}
 
-	if domainHandler, ok := provider.(DomainAwareStateHandler); ok {
-		err := domainHandler.InitWithDomain(ctx, evalCtx, domain)
-		if err != nil {
-			applyContextInitError(&event, err)
-		}
-		return event, err
-	}
-
-	// Check for context-aware handler next
+	// Check for context-aware handler first
 	if contextHandler, ok := provider.(ContextAwareStateHandler); ok {
-		err := contextHandler.InitWithContext(ctx, evalCtx)
+		err := contextHandler.InitWithContext(ContextWithDomain(ctx, domain), evalCtx)
 		if err != nil {
 			applyContextInitError(&event, err)
 		}

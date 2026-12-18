@@ -114,7 +114,6 @@ var (
 	_ of.FeatureProvider          = (*Provider)(nil)
 	_ of.EventHandler             = (*Provider)(nil)
 	_ of.ContextAwareStateHandler = (*Provider)(nil)
-	_ of.DomainAwareStateHandler  = (*Provider)(nil)
 	_ of.DomainScopedProvider     = (*Provider)(nil)
 	_ of.Tracker                  = (*Provider)(nil)
 	_ NamedProvider               = (*namedProvider)(nil)
@@ -376,17 +375,13 @@ func (p *Provider) InnerProviders() []of.FeatureProvider {
 }
 
 // InitWithContext will run the initialize method for all internal [of.FeatureProvider] instances and aggregate any errors.
+// Any bound domain carried by ctx (via [of.ContextWithDomain]) is forwarded automatically to inner
+// providers implementing [of.ContextAwareStateHandler].
 //
 // A failed initialization leaves the provider in ERROR and keeps the inner providers and the event
 // forwarder running: per the spec a provider in ERROR can still recover (§1.7, 5.3.2), and the SDK
 // calls Shutdown regardless of state (1.6.1), so all cleanup belongs there.
 func (p *Provider) InitWithContext(ctx context.Context, evalCtx of.EvaluationContext) error {
-	return p.InitWithDomain(ctx, evalCtx, "")
-}
-
-// InitWithDomain initializes all internal [of.FeatureProvider] instances, forwarding domain
-// to any inner provider implementing [of.DomainAwareStateHandler].
-func (p *Provider) InitWithDomain(ctx context.Context, evalCtx of.EvaluationContext, domain string) error {
 	if err := p.lockLifecycle(ctx); err != nil {
 		return err
 	}
@@ -432,10 +427,7 @@ func (p *Provider) InitWithDomain(ctx context.Context, evalCtx of.EvaluationCont
 				hasStateInit bool
 				err          error
 			)
-			if domainHandle, ok := tryAs[of.DomainAwareStateHandler](prov); ok {
-				hasStateInit = true
-				err = domainHandle.InitWithDomain(ctx, evalCtx, domain)
-			} else if stateHandle, ok := tryAs[of.StateHandler](prov); ok {
+			if stateHandle, ok := tryAs[of.StateHandler](prov); ok {
 				hasStateInit = true
 				if contextAwareHandle, ok := stateHandle.(of.ContextAwareStateHandler); ok {
 					err = contextAwareHandle.InitWithContext(ctx, evalCtx)
@@ -829,7 +821,7 @@ func unwrapProvider(p of.FeatureProvider) of.FeatureProvider {
 // tryAs attempts to extract and type-assert the underlying [of.FeatureProvider] from a [NamedProvider].
 // It recursively unwraps SDK wrapper layers (e.g. hook isolators and named wrappers) before asserting T.
 // This is used internally to check if wrapped providers implement optional interfaces like
-// [of.StateHandler], [of.EventHandler], [of.Tracker], [of.DomainAwareStateHandler], or [of.DomainScopedProvider].
+// [of.StateHandler], [of.ContextAwareStateHandler], [of.EventHandler], [of.Tracker], or [of.DomainScopedProvider].
 func tryAs[T any](p NamedProvider) (T, bool) {
 	v, ok := unwrapProvider(p).(T)
 	return v, ok
