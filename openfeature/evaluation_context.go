@@ -71,6 +71,9 @@ func WithTransactionContext(ctx context.Context, ec EvaluationContext) context.C
 // ec - the EvaluationContext to merge with the existing TransactionContext
 //
 // Deprecated: MergeTransactionContext will be removed in a future release. Use [TransactionContext] and [WithTransactionContext] instead.
+// Callers must merge contexts explicitly before storing: read existing := TransactionContext(ctx), copy existing.Attributes(),
+// overwrite with new attributes, choose the non-empty targeting key (preferring the new context, falling back to existing.TargetingKey()),
+// and store via WithTransactionContext(ctx, NewEvaluationContext(targetingKey, attrs)).
 func MergeTransactionContext(ctx context.Context, ec EvaluationContext) context.Context {
 	oldTc := TransactionContext(ctx)
 	mergedTc := mergeContexts(ec, oldTc)
