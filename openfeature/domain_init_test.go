@@ -299,7 +299,96 @@ func TestDomainScopedProvider_EnforcesSingleDomainBinding(t *testing.T) {
 			t.Fatal("expected error binding inner provider to domain-c while still bound to domain-a")
 		}
 	})
+
+	t.Run("stale init completion on old domain does not mark rebound domain ready", func(t *testing.T) {
+		instance := newAPI()
+		t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+		domainAStarted := make(chan struct{})
+		domainAProceed := make(chan struct{})
+		domainBStarted := make(chan struct{})
+		domainBProceed := make(chan struct{})
+
+		p := &blockingDomainInitProvider{
+			name:         "blocking-scoped",
+			domainScoped: true,
+			onInit: func(domain string) {
+				switch domain {
+				case "domain-a":
+					close(domainAStarted)
+					<-domainAProceed
+				case "domain-b":
+					close(domainBStarted)
+					<-domainBProceed
+				}
+			},
+		}
+
+		errChA, err := instance.setDomainProvider(t.Context(), "domain-a", p)
+		if err != nil {
+			t.Fatalf("setDomainProvider domain-a: %v", err)
+		}
+		<-domainAStarted
+
+		other := &domainTestProvider{FeatureProvider: NoopProvider{}, name: "other"}
+		if err := instance.SetProviderAndWait(t.Context(), other, WithDomain("domain-a")); err != nil {
+			t.Fatalf("SetProviderAndWait other domain-a: %v", err)
+		}
+
+		errChB, err := instance.setDomainProvider(t.Context(), "domain-b", p)
+		if err != nil {
+			t.Fatalf("setDomainProvider domain-b: %v", err)
+		}
+		<-domainBStarted
+
+		// Complete domain-a's stale init while domain-b is still initializing.
+		close(domainAProceed)
+		if err := <-errChA; err != nil {
+			t.Fatalf("domain-a init err: %v", err)
+		}
+
+		if got := instance.NewClient(WithDomain("domain-b")).State(); got != NotReadyState {
+			t.Fatalf("expected domain-b to remain NOT_READY after stale domain-a init, got %v", got)
+		}
+
+		close(domainBProceed)
+		if err := <-errChB; err != nil {
+			t.Fatalf("domain-b init err: %v", err)
+		}
+		if got := instance.NewClient(WithDomain("domain-b")).State(); got != ReadyState {
+			t.Fatalf("expected domain-b to become READY after its own init, got %v", got)
+		}
+	})
 }
+
+type blockingDomainInitProvider struct {
+	NoopProvider
+	name         string
+	domainScoped bool
+	onInit       func(domain string)
+}
+
+func (p *blockingDomainInitProvider) Metadata() Metadata {
+	return Metadata{Name: p.name}
+}
+
+func (p *blockingDomainInitProvider) IsDomainScoped() bool {
+	return p.domainScoped
+}
+
+func (p *blockingDomainInitProvider) InitWithContext(ctx context.Context, _ EvaluationContext) error {
+	domain, _ := DomainFromContext(ctx)
+	if p.onInit != nil {
+		p.onInit(domain)
+	}
+	return nil
+}
+
+func (p *blockingDomainInitProvider) ShutdownWithContext(_ context.Context) error { return nil }
+
+func (p *blockingDomainInitProvider) Init(_ EvaluationContext) error { return nil }
+
+func (p *blockingDomainInitProvider) Shutdown() {}
 
 type domainFirstFieldWrapper struct {
 	inner domainTestProvider

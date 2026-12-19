@@ -238,7 +238,7 @@ func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvide
 	oldProvider := a.defaultProvider
 	a.defaultProvider = provider
 
-	a.eventExecutor.registerDefaultProvider(provider)
+	attempt := a.eventExecutor.registerDefaultProvider(provider)
 
 	a.shutdownOld(ctx, oldProvider)
 
@@ -247,7 +247,7 @@ func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvide
 		a.unbindIfUnreferenced(oldProvider)
 	}
 
-	return a.initNew(ctx, "", provider), nil
+	return a.initNew(ctx, "", provider, attempt), nil
 }
 
 func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, provider FeatureProvider) (<-chan error, error) {
@@ -266,7 +266,7 @@ func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, pr
 	oldProvider := a.domainProviders[domain]
 	a.domainProviders[domain] = provider
 
-	a.eventExecutor.registerNamedEventingProvider(domain, provider)
+	attempt := a.eventExecutor.registerNamedEventingProvider(domain, provider)
 
 	a.shutdownOld(ctx, oldProvider)
 
@@ -275,16 +275,16 @@ func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, pr
 		a.unbindIfUnreferenced(oldProvider)
 	}
 
-	return a.initNew(ctx, domain, provider), nil
+	return a.initNew(ctx, domain, provider, attempt), nil
 }
 
-func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider FeatureProvider) <-chan error {
+func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider FeatureProvider, attempt uint64) <-chan error {
 	errCh := make(chan error, 1)
 
 	// Initialize new provider async. The caller may wait on the channel.
-	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, domain string) {
+	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, domain string, attempt uint64) {
 		event, err := initializerWithContextAndDomain(ctx, provider, evalCtx, domain)
-		executor.triggerEvent(event, provider)
+		executor.triggerInitEvent(event, provider, domain, attempt)
 
 		if err != nil {
 			if domain == "" {
@@ -294,7 +294,7 @@ func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider 
 			}
 		}
 		errCh <- err
-	}(a.eventExecutor, a.evalCtx, ctx, newProvider, domain)
+	}(a.eventExecutor, a.evalCtx, ctx, newProvider, domain, attempt)
 
 	return errCh
 }
