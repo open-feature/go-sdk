@@ -65,10 +65,12 @@ func WithTransactionContext(ctx context.Context, ec EvaluationContext) context.C
 	return context.WithValue(ctx, internal.TransactionContext, ec)
 }
 
-// MergeTransactionContext merges the provided EvaluationContext with the current TransactionContext (if it exists)
+// MergeTransactionContext merges the provided EvaluationContext with the current TransactionContext (if it exists).
 //
 // ctx - the context to pull existing TransactionContext from
 // ec - the EvaluationContext to merge with the existing TransactionContext
+//
+// Deprecated: MergeTransactionContext will be removed in a future release. Use [TransactionContext] and [WithTransactionContext] instead.
 func MergeTransactionContext(ctx context.Context, ec EvaluationContext) context.Context {
 	oldTc := TransactionContext(ctx)
 	mergedTc := mergeContexts(ec, oldTc)
