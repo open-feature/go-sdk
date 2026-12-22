@@ -68,7 +68,11 @@ func ContextWithEvaluationContext(ctx context.Context, ec EvaluationContext) con
 // ec - the EvaluationContext to embed into the context
 //
 // Deprecated: WithTransactionContext will be removed in later versions. Use [ContextWithEvaluationContext] instead.
-var WithTransactionContext = ContextWithEvaluationContext
+//
+//go:fix inline
+func WithTransactionContext(ctx context.Context, ec EvaluationContext) context.Context {
+	return ContextWithEvaluationContext(ctx, ec)
+}
 
 // MergeTransactionContext merges the provided EvaluationContext with the current TransactionContext (if it exists)
 //
@@ -99,4 +103,8 @@ func EvaluationContextFromContext(ctx context.Context) EvaluationContext {
 // ctx - the context to pull EvaluationContext from
 //
 // Deprecated: TransactionContext will be removed in later versions. Use [EvaluationContextFromContext] instead.
-var TransactionContext = EvaluationContextFromContext
+//
+//go:fix inline
+func TransactionContext(ctx context.Context) EvaluationContext {
+	return EvaluationContextFromContext(ctx)
+}

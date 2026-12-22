@@ -265,17 +265,20 @@ func TestContextEvaluationContextFunctions(t *testing.T) {
 			t.Fatalf("got %+v, want %+v", got, want)
 		}
 	})
+}
 
-	t.Run("deprecated aliases remain interoperable", func(t *testing.T) {
-		want := NewEvaluationContext("legacy-user", map[string]any{"tier": "pro"})
-		ctx := WithTransactionContext(t.Context(), want)
-		if got := EvaluationContextFromContext(ctx); got.TargetingKey() != want.TargetingKey() || !reflect.DeepEqual(got.Attributes(), want.Attributes()) {
-			t.Fatalf("EvaluationContextFromContext after WithTransactionContext = %+v, want %+v", got, want)
-		}
+func TestWithTransactionContext(t *testing.T) {
+	want := NewEvaluationContext("legacy-user", map[string]any{"tier": "pro"})
+	ctx := WithTransactionContext(t.Context(), want)
+	if got := EvaluationContextFromContext(ctx); got.TargetingKey() != want.TargetingKey() || !reflect.DeepEqual(got.Attributes(), want.Attributes()) {
+		t.Fatalf("EvaluationContextFromContext after WithTransactionContext = %+v, want %+v", got, want)
+	}
+}
 
-		ctx2 := ContextWithEvaluationContext(t.Context(), want)
-		if got := TransactionContext(ctx2); got.TargetingKey() != want.TargetingKey() || !reflect.DeepEqual(got.Attributes(), want.Attributes()) {
-			t.Fatalf("TransactionContext after ContextWithEvaluationContext = %+v, want %+v", got, want)
-		}
-	})
+func TestTransactionContext(t *testing.T) {
+	want := NewEvaluationContext("legacy-user", map[string]any{"tier": "pro"})
+	ctx := ContextWithEvaluationContext(t.Context(), want)
+	if got := TransactionContext(ctx); got.TargetingKey() != want.TargetingKey() || !reflect.DeepEqual(got.Attributes(), want.Attributes()) {
+		t.Fatalf("TransactionContext after ContextWithEvaluationContext = %+v, want %+v", got, want)
+	}
 }
