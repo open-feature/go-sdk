@@ -64,8 +64,9 @@ func newScopedCallback(client string) scopedCallback {
 }
 
 type eventPayload struct {
-	event   Event
-	handler FeatureProvider
+	event     Event
+	handler   FeatureProvider
+	flushDone chan struct{}
 }
 
 // AddHandler adds an API(global) level handler
@@ -255,14 +256,38 @@ func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, p
 func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReference, oldReference providerReference) {
 	// check if this provider already actively handled - 1:N binding capability
 	if !isRunning(newProvider, e.activeSubscriptions) {
-		e.activeSubscriptions = append(e.activeSubscriptions, newProvider)
-
 		if v, ok := newProvider.featureProvider.(EventHandler); ok {
+			newProvider.flushCh = make(chan chan struct{})
+			newProvider.listenerDone = make(chan struct{})
+			e.activeSubscriptions = append(e.activeSubscriptions, newProvider)
+
 			// Ensure the event listener is running now that an event-emitting
 			// provider produces events on eventChan (started once, lazily).
 			e.startEventListener()
 
 			e.wg.Go(func() {
+				defer close(newProvider.listenerDone)
+				forward := func(event Event) bool {
+					// A select picks at random among ready cases, so check for the close
+					// first: a replaced provider must not forward an event it sends later.
+					select {
+					case <-newProvider.shutdownSemaphore:
+						return false
+					default:
+					}
+					select {
+					case e.eventChan <- eventPayload{
+						event:   event,
+						handler: newProvider.featureProvider,
+					}:
+						return true
+					case <-newProvider.shutdownSemaphore:
+						return false
+					case <-e.done:
+						return false
+					}
+				}
+
 				// event handling of the new feature provider
 				for {
 					select {
@@ -270,26 +295,51 @@ func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReferen
 						if !ok {
 							return
 						}
-						// A select picks at random among ready cases, so check for the close
-						// first: a replaced provider must not forward an event it sends later.
+						if !forward(event) {
+							return
+						}
+					case ack := <-newProvider.flushCh:
 						select {
 						case <-newProvider.shutdownSemaphore:
+							close(ack)
 							return
 						default:
 						}
+						// Drain events already buffered on v.EventChannel() before ack was requested.
+					drain:
+						for {
+							select {
+							case event, ok := <-v.EventChannel():
+								if !ok {
+									close(ack)
+									return
+								}
+								if !forward(event) {
+									close(ack)
+									return
+								}
+							default:
+								break drain
+							}
+						}
 						select {
-						case e.eventChan <- eventPayload{
-							event:   event,
-							handler: newProvider.featureProvider,
-						}:
+						case e.eventChan <- eventPayload{flushDone: ack}:
 						case <-newProvider.shutdownSemaphore:
+							close(ack)
+							return
+						case <-e.done:
+							close(ack)
 							return
 						}
 					case <-newProvider.shutdownSemaphore:
 						return
+					case <-e.done:
+						return
 					}
 				}
 			})
+		} else {
+			e.activeSubscriptions = append(e.activeSubscriptions, newProvider)
 		}
 	}
 
@@ -323,6 +373,40 @@ func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReferen
 	close(subscription.shutdownSemaphore)
 }
 
+// flushProviderEvents waits until every event already queued on provider's EventChannel
+// has been processed by startEventListener (so State and handlers reflect Init-time emissions).
+func (e *eventExecutor) flushProviderEvents(provider FeatureProvider) {
+	ref := newProviderRef(provider)
+
+	e.mu.Lock()
+	i := slices.IndexFunc(e.activeSubscriptions, ref.equals)
+	if i < 0 {
+		e.mu.Unlock()
+		return
+	}
+	sub := e.activeSubscriptions[i]
+	done := e.done
+	e.mu.Unlock()
+
+	if sub.flushCh == nil {
+		return
+	}
+
+	ack := make(chan struct{})
+	select {
+	case sub.flushCh <- ack:
+		select {
+		case <-ack:
+		case <-sub.listenerDone:
+		case <-sub.shutdownSemaphore:
+		case <-done:
+		}
+	case <-sub.listenerDone:
+	case <-sub.shutdownSemaphore:
+	case <-done:
+	}
+}
+
 // startEventListener triggers the event listening of this executor.
 func (e *eventExecutor) startEventListener() {
 	e.once.Do(func() {
@@ -332,6 +416,10 @@ func (e *eventExecutor) startEventListener() {
 				case payload, ok := <-e.eventChan:
 					if !ok {
 						return
+					}
+					if payload.flushDone != nil {
+						close(payload.flushDone)
+						continue
 					}
 					e.triggerEvent(payload.event, payload.handler)
 				case <-e.done:

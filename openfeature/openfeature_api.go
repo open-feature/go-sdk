@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -258,7 +259,19 @@ func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider 
 	// Initialize new provider async. The caller may wait on the channel.
 	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, domain string) {
 		event, err := initializerWithContext(ctx, provider, evalCtx)
-		executor.triggerEvent(event, provider)
+		if ownsLifecycleEvents(provider) {
+			// Ensure lifecycle events already pushed to EventChannel during Init have
+			// updated executor state before SetProviderAndWait unblocks on errCh.
+			executor.flushProviderEvents(provider)
+		} else {
+			if _, hasState := provider.(StateHandler); hasState {
+				slog.Warn(
+					"provider relies on deprecated SDK-synthesized lifecycle events; implement LifecycleEventEmitter and emit ProviderReady/ProviderError from EventChannel instead",
+					slog.String("provider", provider.Metadata().Name),
+				)
+			}
+			executor.triggerEvent(event, provider)
+		}
 
 		if err != nil {
 			if domain == "" {
