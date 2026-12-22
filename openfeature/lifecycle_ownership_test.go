@@ -336,3 +336,102 @@ func TestLifecycleOwnership_FlushUnblocksOnShutdown(t *testing.T) {
 		t.Fatal("SetProviderAndWait hung waiting on flushProviderEvents after Shutdown")
 	}
 }
+
+func TestLifecycleOwnership_ChannelClosedAfterEmitStillAppliesBeforeWaitReturns(t *testing.T) {
+	for i := range 20 {
+		api := newTestAPI(t)
+
+		p := newLifecycleTestProvider("close-after-emit", true, 1)
+		p.initFn = func(_ context.Context, _ EvaluationContext) error {
+			p.eventCh <- Event{EventType: ProviderReady}
+			close(p.eventCh)
+			return nil
+		}
+
+		if err := api.SetProviderAndWait(t.Context(), p); err != nil {
+			t.Fatalf("iteration %d: SetProviderAndWait failed: %v", i, err)
+		}
+		if got := api.NewClient().State(); got != ReadyState {
+			t.Fatalf("iteration %d: client.State() = %v, want %v", i, got, ReadyState)
+		}
+	}
+}
+
+func TestLifecycleOwnership_MultiBindingInheritsExistingState(t *testing.T) {
+	t.Run("ready once inherited by named domain", func(t *testing.T) {
+		api := newTestAPI(t)
+		var initCount atomic.Int32
+		p := newLifecycleTestProvider("shared-ready", true, 2)
+		p.initFn = func(_ context.Context, _ EvaluationContext) error {
+			if initCount.Add(1) == 1 {
+				p.eventCh <- Event{EventType: ProviderReady}
+			}
+			return nil
+		}
+
+		if err := api.SetProviderAndWait(t.Context(), p); err != nil {
+			t.Fatalf("first SetProviderAndWait failed: %v", err)
+		}
+		if err := api.SetProviderAndWait(t.Context(), p, WithDomain("checkout")); err != nil {
+			t.Fatalf("second SetProviderAndWait failed: %v", err)
+		}
+
+		if got := api.NewClient().State(); got != ReadyState {
+			t.Fatalf("default state = %v, want %v", got, ReadyState)
+		}
+		if got := api.NewClient(WithDomain("checkout")).State(); got != ReadyState {
+			t.Fatalf("named domain state = %v, want %v", got, ReadyState)
+		}
+	})
+
+	t.Run("fatal state preserved across additional domain binding", func(t *testing.T) {
+		api := newTestAPI(t)
+		var initCount atomic.Int32
+		p := newLifecycleTestProvider("shared-fatal", true, 2)
+		p.initFn = func(_ context.Context, _ EvaluationContext) error {
+			if initCount.Add(1) == 1 {
+				p.eventCh <- Event{
+					EventType: ProviderError,
+					ProviderEventDetails: ProviderEventDetails{
+						ErrorCode: ProviderFatalCode,
+						Message:   "fatal auth failure",
+					},
+				}
+			}
+			return nil
+		}
+
+		if err := api.SetProviderAndWait(t.Context(), p); err != nil {
+			t.Fatalf("first SetProviderAndWait failed: %v", err)
+		}
+		if err := api.SetProviderAndWait(t.Context(), p, WithDomain("checkout")); err != nil {
+			t.Fatalf("second SetProviderAndWait failed: %v", err)
+		}
+
+		if got := api.NewClient(WithDomain("checkout")).State(); got != FatalState {
+			t.Fatalf("named domain state = %v, want %v", got, FatalState)
+		}
+	})
+
+	t.Run("not-ready new provider remains not-ready across bindings until ready emitted", func(t *testing.T) {
+		api := newTestAPI(t)
+		p := newLifecycleTestProvider("shared-deferred", true, 2)
+
+		if err := api.SetProviderAndWait(t.Context(), p, WithDomain("billing")); err != nil {
+			t.Fatalf("SetProviderAndWait billing failed: %v", err)
+		}
+		if err := api.SetProviderAndWait(t.Context(), p); err != nil {
+			t.Fatalf("SetProviderAndWait default failed: %v", err)
+		}
+
+		billing := api.NewClient(WithDomain("billing"))
+		def := api.NewClient()
+		if billing.State() != NotReadyState || def.State() != NotReadyState {
+			t.Fatalf("expected NOT_READY before emit, got billing=%v default=%v", billing.State(), def.State())
+		}
+
+		p.eventCh <- Event{EventType: ProviderReady}
+		waitForState(t, billing, ReadyState)
+		waitForState(t, def, ReadyState)
+	})
+}

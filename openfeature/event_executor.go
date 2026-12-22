@@ -218,6 +218,22 @@ func (e *eventExecutor) State(domain string) State {
 	return state
 }
 
+func (e *eventExecutor) existingProviderStateLocked(ref providerReference) (State, bool) {
+	if e.defaultProviderReference.featureProvider != nil && e.defaultProviderReference.equals(ref) {
+		if state, ok := e.states.Load(defaultDomain); ok {
+			return state.(State), true
+		}
+	}
+	for domain, bound := range e.namedProviderReference {
+		if bound.featureProvider != nil && bound.equals(ref) {
+			if state, ok := e.states.Load(domain); ok {
+				return state.(State), true
+			}
+		}
+	}
+	return NotReadyState, false
+}
+
 // registerDefaultProvider registers the default FeatureProvider and remove the old default provider if available
 func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) {
 	e.mu.Lock()
@@ -225,12 +241,15 @@ func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) {
 
 	newProvider := newProviderRef(provider)
 	oldProvider := e.defaultProviderReference
-	e.defaultProviderReference = newProvider
 
-	// A registered provider is NOT_READY until its initialization emits an event. Seeding the
-	// state here keeps the window between registration and that event from reporting the
-	// previous provider's status.
-	e.states.Store(defaultDomain, NotReadyState)
+	// Preserve existing event-derived state when re-binding an already-active provider,
+	// and seed NOT_READY for new providers until initialization completes.
+	state := NotReadyState
+	if existingState, ok := e.existingProviderStateLocked(newProvider); ok {
+		state = existingState
+	}
+	e.defaultProviderReference = newProvider
+	e.states.Store(defaultDomain, state)
 
 	e.startListeningAndShutdownOld(newProvider, oldProvider)
 }
@@ -242,11 +261,15 @@ func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, p
 	newProvider := newProviderRef(provider)
 
 	oldProvider := e.namedProviderReference[associatedClient]
-	e.namedProviderReference[associatedClient] = newProvider
 
-	// Seed NOT_READY so the domain does not fall back to the default provider's state while its
-	// own provider is still initializing. triggerEvent overwrites this once init completes.
-	e.states.Store(associatedClient, NotReadyState)
+	// Preserve existing event-derived state when adding a binding for an already-active provider;
+	// otherwise seed NOT_READY so the domain does not inherit default provider status.
+	state := NotReadyState
+	if existingState, ok := e.existingProviderStateLocked(newProvider); ok {
+		state = existingState
+	}
+	e.namedProviderReference[associatedClient] = newProvider
+	e.states.Store(associatedClient, state)
 
 	e.startListeningAndShutdownOld(newProvider, oldProvider)
 }
@@ -289,11 +312,15 @@ func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReferen
 				}
 
 				// event handling of the new feature provider
+				eventCh := v.EventChannel()
 				for {
 					select {
-					case event, ok := <-v.EventChannel():
+					case event, ok := <-eventCh:
 						if !ok {
-							return
+							// Keep the subscription alive for pending flush barriers so queued events
+							// are still applied by startEventListener before flushProviderEvents returns.
+							eventCh = nil
+							continue
 						}
 						if !forward(event) {
 							return
@@ -305,14 +332,14 @@ func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReferen
 							return
 						default:
 						}
-						// Drain events already buffered on v.EventChannel() before ack was requested.
+						// Drain events already buffered on eventCh before ack was requested.
 					drain:
-						for {
+						for eventCh != nil {
 							select {
-							case event, ok := <-v.EventChannel():
+							case event, ok := <-eventCh:
 								if !ok {
-									close(ack)
-									return
+									eventCh = nil
+									break drain
 								}
 								if !forward(event) {
 									close(ack)
