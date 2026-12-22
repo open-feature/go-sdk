@@ -578,3 +578,70 @@ func TestLifecycleOwnership_ValueProviderWithFuncFieldFlushes(t *testing.T) {
 		t.Fatalf("client.State() = %v, want %v", got, ReadyState)
 	}
 }
+
+func TestLifecycleOwnership_BindingSameEffectiveDefaultDoesNotDuplicateNotification(t *testing.T) {
+	api := newTestAPI(t)
+
+	var initCount atomic.Int32
+	p := newLifecycleTestProvider("effective-default", true, 1)
+	p.initFn = func(_ context.Context, _ EvaluationContext) error {
+		if initCount.Add(1) == 1 {
+			p.eventCh <- Event{EventType: ProviderReady}
+		}
+		return nil
+	}
+	if err := api.SetProviderAndWait(t.Context(), p); err != nil {
+		t.Fatalf("SetProviderAndWait default failed: %v", err)
+	}
+
+	// Client "checkout" falls back to the already-READY default provider, so AddHandler fires once.
+	checkoutClient := api.NewClient(WithDomain("checkout"))
+	var readyCalls atomic.Int32
+	cb := func(_ EventDetails) {
+		readyCalls.Add(1)
+	}
+	checkoutClient.AddHandler(ProviderReady, &cb)
+	if got := readyCalls.Load(); got != 1 {
+		t.Fatalf("initial immediate AddHandler count = %d, want 1", got)
+	}
+
+	// Explicitly binding "checkout" to the same provider p must not emit a duplicate Ready notification.
+	if err := api.SetProviderAndWait(t.Context(), p, WithDomain("checkout")); err != nil {
+		t.Fatalf("SetProviderAndWait checkout failed: %v", err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if got := readyCalls.Load(); got != 1 {
+		t.Fatalf("scoped ProviderReady count after binding same effective provider = %d, want 1", got)
+	}
+}
+
+func TestLifecycleOwnership_ReplacedSubscriptionDroppedBeforeAPIDispatch(t *testing.T) {
+	api := newTestAPI(t)
+
+	var apiConfigCalls atomic.Int32
+	cb := func(_ EventDetails) {
+		apiConfigCalls.Add(1)
+	}
+	api.AddHandler(ProviderConfigChange, &cb)
+
+	oldProvider := newLifecycleTestProvider("old-stale", true, 2)
+	if err := api.SetProviderAndWait(t.Context(), oldProvider); err != nil {
+		t.Fatalf("SetProviderAndWait oldProvider failed: %v", err)
+	}
+
+	newProvider := newLifecycleTestProvider("new-active", true, 2)
+	if err := api.SetProviderAndWait(t.Context(), newProvider); err != nil {
+		t.Fatalf("SetProviderAndWait newProvider failed: %v", err)
+	}
+
+	// Capture old ref after replacement: triggerEventWithRef must drop its closed-semaphore event
+	// even if it had already entered eventChan right before replacement closed its semaphore.
+	oldRef := newProviderRef(oldProvider)
+	close(oldRef.shutdownSemaphore)
+	api.eventExecutor.triggerEventWithRef(Event{EventType: ProviderConfigChange, ProviderName: "old-stale"}, oldRef)
+
+	time.Sleep(25 * time.Millisecond)
+	if got := apiConfigCalls.Load(); got != 0 {
+		t.Fatalf("API handler called %d times for replaced subscription event, want 0", got)
+	}
+}

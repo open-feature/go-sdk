@@ -295,6 +295,10 @@ func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, p
 	newProvider := newProviderRef(provider)
 
 	oldProvider := e.namedProviderReference[associatedClient]
+	prevEffective := oldProvider
+	if prevEffective.featureProvider == nil {
+		prevEffective = e.defaultProviderReference
+	}
 	prevState, prevOk := e.loadState(associatedClient)
 
 	// Preserve existing event-derived state when adding a binding for an already-active provider;
@@ -309,7 +313,7 @@ func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, p
 
 	sub := e.startListeningAndShutdownOld(newProvider, oldProvider)
 
-	if ownsLifecycleEvents(provider) && existingOk && (!prevOk || prevState != state || oldProvider.featureProvider == nil || !oldProvider.equals(newProvider)) {
+	if ownsLifecycleEvents(provider) && existingOk && (!prevOk || prevState != state || prevEffective.featureProvider == nil || !prevEffective.equals(newProvider)) {
 		if ev, ok := stateEvent(state); ok {
 			ev.ProviderName = provider.Metadata().Name
 			for _, c := range e.scopedRegistry[associatedClient].callbacks[ev.EventType] {
@@ -513,6 +517,14 @@ func (e *eventExecutor) triggerEvent(event Event, handler FeatureProvider) {
 func (e *eventExecutor) triggerEventWithRef(event Event, handlerRef providerReference) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	if handlerRef.shutdownSemaphore != nil {
+		select {
+		case <-handlerRef.shutdownSemaphore:
+			return
+		default:
+		}
+	}
 
 	// Per spec 5.3.5, write provider status BEFORE handlers run so every
 	// handler — including API-level — sees the new state.
