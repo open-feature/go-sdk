@@ -435,3 +435,146 @@ func TestLifecycleOwnership_MultiBindingInheritsExistingState(t *testing.T) {
 		waitForState(t, def, ReadyState)
 	})
 }
+
+type valueFuncLifecycleProvider struct {
+	NoopProvider
+	eventCh chan Event
+	hookFn  func()
+}
+
+func (p valueFuncLifecycleProvider) Metadata() Metadata {
+	return Metadata{Name: "value-func-provider"}
+}
+
+func (p valueFuncLifecycleProvider) Init(_ EvaluationContext) error {
+	if p.hookFn != nil {
+		p.hookFn()
+	}
+	p.eventCh <- Event{EventType: ProviderReady}
+	return nil
+}
+
+func (p valueFuncLifecycleProvider) Shutdown() {}
+
+func (p valueFuncLifecycleProvider) EventChannel() <-chan Event {
+	return p.eventCh
+}
+
+func (p valueFuncLifecycleProvider) EmitsLifecycleEvents() bool {
+	return true
+}
+
+func TestLifecycleOwnership_RebindDomainNotifiesScopedHandlersOnce(t *testing.T) {
+	api := newTestAPI(t)
+
+	// Shared opted-in provider emits ProviderReady on its first Init only.
+	var initCount atomic.Int32
+	readyProvider := newLifecycleTestProvider("ready-once", true, 2)
+	readyProvider.initFn = func(_ context.Context, _ EvaluationContext) error {
+		if initCount.Add(1) == 1 {
+			readyProvider.eventCh <- Event{EventType: ProviderReady}
+		}
+		return nil
+	}
+	if err := api.SetProviderAndWait(t.Context(), readyProvider); err != nil {
+		t.Fatalf("SetProviderAndWait default failed: %v", err)
+	}
+
+	// Domain "checkout" starts bound to a NotReady provider with a scoped handler.
+	pendingProvider := newLifecycleTestProvider("pending", true, 1)
+	if err := api.SetProviderAndWait(t.Context(), pendingProvider, WithDomain("checkout")); err != nil {
+		t.Fatalf("SetProviderAndWait pending failed: %v", err)
+	}
+
+	checkoutClient := api.NewClient(WithDomain("checkout"))
+	var readyCalls atomic.Int32
+	cb := func(_ EventDetails) {
+		readyCalls.Add(1)
+	}
+	checkoutClient.AddHandler(ProviderReady, &cb)
+
+	if err := api.SetProviderAndWait(t.Context(), readyProvider, WithDomain("checkout")); err != nil {
+		t.Fatalf("rebinding checkout to readyProvider failed: %v", err)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && readyCalls.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := readyCalls.Load(); got != 1 {
+		t.Fatalf("scoped ProviderReady handler count after inheriting READY = %d, want 1", got)
+	}
+
+	// Re-binding the exact same already-READY provider on the same domain must not duplicate.
+	if err := api.SetProviderAndWait(t.Context(), readyProvider, WithDomain("checkout")); err != nil {
+		t.Fatalf("re-binding identical readyProvider failed: %v", err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if got := readyCalls.Load(); got != 1 {
+		t.Fatalf("scoped ProviderReady handler count after duplicate rebind = %d, want 1", got)
+	}
+}
+
+func TestLifecycleOwnership_FlushBoundedUnderContinuousEvents(t *testing.T) {
+	api := newTestAPI(t)
+
+	stopProducer := make(chan struct{})
+	producerDone := make(chan struct{})
+	t.Cleanup(func() {
+		close(stopProducer)
+		<-producerDone
+	})
+
+	p := newLifecycleTestProvider("continuous-stream", true, 8)
+	p.initFn = func(_ context.Context, _ EvaluationContext) error {
+		p.eventCh <- Event{EventType: ProviderReady}
+		go func() {
+			defer close(producerDone)
+			for {
+				select {
+				case p.eventCh <- Event{EventType: ProviderConfigChange}:
+				case <-stopProducer:
+					return
+				}
+			}
+		}()
+		return nil
+	}
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- api.SetProviderAndWait(t.Context(), p)
+	}()
+
+	select {
+	case err := <-waitDone:
+		if err != nil {
+			t.Fatalf("SetProviderAndWait failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SetProviderAndWait blocked in drain loop under continuous events")
+	}
+
+	if got := api.NewClient().State(); got != ReadyState {
+		t.Fatalf("client.State() = %v, want %v", got, ReadyState)
+	}
+}
+
+func TestLifecycleOwnership_ValueProviderWithFuncFieldFlushes(t *testing.T) {
+	api := newTestAPI(t)
+	called := false
+	p := valueFuncLifecycleProvider{
+		eventCh: make(chan Event, 1),
+		hookFn:  func() { called = true },
+	}
+
+	if err := api.SetProviderAndWait(t.Context(), p); err != nil {
+		t.Fatalf("SetProviderAndWait value provider failed: %v", err)
+	}
+	if !called {
+		t.Fatal("expected valueFuncLifecycleProvider.hookFn to run")
+	}
+	if got := api.NewClient().State(); got != ReadyState {
+		t.Fatalf("client.State() = %v, want %v", got, ReadyState)
+	}
+}

@@ -213,7 +213,7 @@ func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvide
 	oldProvider := a.defaultProvider
 	a.defaultProvider = provider
 
-	a.eventExecutor.registerDefaultProvider(provider)
+	sub := a.eventExecutor.registerDefaultProvider(provider)
 
 	a.shutdownOld(ctx, oldProvider)
 
@@ -222,7 +222,7 @@ func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvide
 		a.unbindIfUnreferenced(oldProvider)
 	}
 
-	return a.initNew(ctx, "", provider), nil
+	return a.initNew(ctx, "", provider, sub), nil
 }
 
 func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, provider FeatureProvider) (<-chan error, error) {
@@ -241,7 +241,7 @@ func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, pr
 	oldProvider := a.domainProviders[domain]
 	a.domainProviders[domain] = provider
 
-	a.eventExecutor.registerNamedEventingProvider(domain, provider)
+	sub := a.eventExecutor.registerNamedEventingProvider(domain, provider)
 
 	a.shutdownOld(ctx, oldProvider)
 
@@ -250,19 +250,19 @@ func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, pr
 		a.unbindIfUnreferenced(oldProvider)
 	}
 
-	return a.initNew(ctx, domain, provider), nil
+	return a.initNew(ctx, domain, provider, sub), nil
 }
 
-func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider FeatureProvider) <-chan error {
+func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider FeatureProvider, sub providerReference) <-chan error {
 	errCh := make(chan error, 1)
 
 	// Initialize new provider async. The caller may wait on the channel.
-	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, domain string) {
+	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, sub providerReference, domain string) {
 		event, err := initializerWithContext(ctx, provider, evalCtx)
 		if ownsLifecycleEvents(provider) {
 			// Ensure lifecycle events already pushed to EventChannel during Init have
 			// updated executor state before SetProviderAndWait unblocks on errCh.
-			executor.flushProviderEvents(provider)
+			executor.flushProviderEvents(sub)
 		} else {
 			if _, hasState := provider.(StateHandler); hasState {
 				slog.Warn(
@@ -270,7 +270,7 @@ func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider 
 					slog.String("provider", provider.Metadata().Name),
 				)
 			}
-			executor.triggerEvent(event, provider)
+			executor.triggerEventWithRef(event, sub)
 		}
 
 		if err != nil {
@@ -281,7 +281,7 @@ func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider 
 			}
 		}
 		errCh <- err
-	}(a.eventExecutor, a.evalCtx, ctx, newProvider, domain)
+	}(a.eventExecutor, a.evalCtx, ctx, newProvider, sub, domain)
 
 	return errCh
 }
