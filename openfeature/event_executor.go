@@ -17,6 +17,7 @@ const defaultDomain = ""
 // Usage of channels help with concurrency and adhere to the principal of sharing memory by communication.
 type eventExecutor struct {
 	states                   sync.Map
+	lastErrorDetails         map[string]ProviderEventDetails
 	defaultProviderReference providerReference
 	namedProviderReference   map[string]providerReference
 	activeSubscriptions      []providerReference
@@ -33,6 +34,7 @@ type eventExecutor struct {
 func newEventExecutor() *eventExecutor {
 	executor := eventExecutor{
 		states:                 sync.Map{},
+		lastErrorDetails:       map[string]ProviderEventDetails{},
 		namedProviderReference: map[string]providerReference{},
 		activeSubscriptions:    []providerReference{},
 		apiRegistry:            map[EventType][]EventCallback{},
@@ -229,20 +231,20 @@ func (e *eventExecutor) State(domain string) State {
 	return state
 }
 
-func (e *eventExecutor) existingProviderStateLocked(ref providerReference) (State, bool) {
+func (e *eventExecutor) existingProviderStateLocked(ref providerReference) (State, ProviderEventDetails, bool) {
 	if e.defaultProviderReference.featureProvider != nil && e.defaultProviderReference.equals(ref) {
 		if state, ok := e.states.Load(defaultDomain); ok {
-			return state.(State), true
+			return state.(State), e.lastErrorDetails[defaultDomain], true
 		}
 	}
 	for domain, bound := range e.namedProviderReference {
 		if bound.featureProvider != nil && bound.equals(ref) {
 			if state, ok := e.states.Load(domain); ok {
-				return state.(State), true
+				return state.(State), e.lastErrorDetails[domain], true
 			}
 		}
 	}
-	return NotReadyState, false
+	return NotReadyState, ProviderEventDetails{}, false
 }
 
 // registerDefaultProvider registers the default FeatureProvider and remove the old default provider if available
@@ -262,9 +264,16 @@ func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) provid
 	// Preserve existing event-derived state when re-binding an already-active provider,
 	// and seed NOT_READY for new providers until initialization completes.
 	state := NotReadyState
-	existingState, existingOk := e.existingProviderStateLocked(newProvider)
+	existingState, existingErrDetails, existingOk := e.existingProviderStateLocked(newProvider)
 	if existingOk {
 		state = existingState
+		if state == ErrorState {
+			e.lastErrorDetails[defaultDomain] = existingErrDetails
+		} else {
+			delete(e.lastErrorDetails, defaultDomain)
+		}
+	} else {
+		delete(e.lastErrorDetails, defaultDomain)
 	}
 	e.defaultProviderReference = newProvider
 	e.states.Store(defaultDomain, state)
@@ -274,6 +283,14 @@ func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) provid
 	if ownsLifecycleEvents(provider) && existingOk && (!prevOk || prevState != state || oldProvider.featureProvider == nil || !oldProvider.equals(newProvider)) {
 		if ev, ok := stateEvent(state); ok {
 			ev.ProviderName = provider.Metadata().Name
+			if state == ErrorState {
+				if existingErrDetails.ErrorCode != "" {
+					ev.ErrorCode = existingErrDetails.ErrorCode
+				}
+				if existingErrDetails.Message != "" {
+					ev.Message = existingErrDetails.Message
+				}
+			}
 			for domain, registry := range e.scopedRegistry {
 				if _, hasNamed := e.namedProviderReference[domain]; hasNamed {
 					continue
@@ -304,9 +321,16 @@ func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, p
 	// Preserve existing event-derived state when adding a binding for an already-active provider;
 	// otherwise seed NOT_READY so the domain does not inherit default provider status.
 	state := NotReadyState
-	existingState, existingOk := e.existingProviderStateLocked(newProvider)
+	existingState, existingErrDetails, existingOk := e.existingProviderStateLocked(newProvider)
 	if existingOk {
 		state = existingState
+		if state == ErrorState {
+			e.lastErrorDetails[associatedClient] = existingErrDetails
+		} else {
+			delete(e.lastErrorDetails, associatedClient)
+		}
+	} else {
+		delete(e.lastErrorDetails, associatedClient)
 	}
 	e.namedProviderReference[associatedClient] = newProvider
 	e.states.Store(associatedClient, state)
@@ -316,6 +340,14 @@ func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, p
 	if ownsLifecycleEvents(provider) && existingOk && (!prevOk || prevState != state || prevEffective.featureProvider == nil || !prevEffective.equals(newProvider)) {
 		if ev, ok := stateEvent(state); ok {
 			ev.ProviderName = provider.Metadata().Name
+			if state == ErrorState {
+				if existingErrDetails.ErrorCode != "" {
+					ev.ErrorCode = existingErrDetails.ErrorCode
+				}
+				if existingErrDetails.Message != "" {
+					ev.Message = existingErrDetails.Message
+				}
+			}
 			for _, c := range e.scopedRegistry[associatedClient].callbacks[ev.EventType] {
 				e.executeHandler(*c, ev)
 			}
@@ -542,11 +574,27 @@ func (e *eventExecutor) triggerEventWithRef(event Event, handlerRef providerRefe
 			namedDomains = append(namedDomains, domain)
 			if event.EventType != ProviderConfigChange {
 				e.states.Store(domain, newState)
+				if newState == ErrorState {
+					e.lastErrorDetails[domain] = ProviderEventDetails{
+						ErrorCode: event.ErrorCode,
+						Message:   event.Message,
+					}
+				} else {
+					delete(e.lastErrorDetails, domain)
+				}
 			}
 		}
 	}
 	if isDefault && event.EventType != ProviderConfigChange {
 		e.states.Store(defaultDomain, newState)
+		if newState == ErrorState {
+			e.lastErrorDetails[defaultDomain] = ProviderEventDetails{
+				ErrorCode: event.ErrorCode,
+				Message:   event.Message,
+			}
+		} else {
+			delete(e.lastErrorDetails, defaultDomain)
+		}
 	}
 
 	// first run API handlers (after state has been written above)
