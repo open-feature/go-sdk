@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync/atomic"
 	"unicode/utf8"
@@ -836,7 +837,8 @@ func (c *Client) afterHooks(
 func (c *Client) errorHooks(ctx context.Context, hookCtx HookContext, hooks []Hook, err error, options EvaluationOptions) {
 	// reverse order
 	for _, hook := range slices.Backward(hooks) {
-		hook.Error(ctx, hookCtx, err, options.hookHints)
+		// Requirement 4.4.4: a panicking error hook must not stop the remaining error hooks.
+		runContained("error", func() { hook.Error(ctx, hookCtx, err, options.hookHints) })
 	}
 }
 
@@ -845,8 +847,21 @@ func (c *Client) errorHooks(ctx context.Context, hookCtx HookContext, hooks []Ho
 func (c *Client) finallyHooks(ctx context.Context, hookCtx HookContext, hooks []Hook, evalDetails InterfaceEvaluationDetails, options EvaluationOptions) {
 	// reverse order
 	for _, hook := range slices.Backward(hooks) {
-		hook.Finally(ctx, hookCtx, evalDetails, options.hookHints)
+		// Requirement 4.4.3: a panicking finally hook must not stop the remaining finally hooks.
+		runContained("finally", func() { hook.Finally(ctx, hookCtx, evalDetails, options.hookHints) })
 	}
+}
+
+// runContained runs a hook stage that has no way to report an error and absorbs a panic, so the
+// evaluation proceeds with the remaining hooks.
+func runContained(stage string, f func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recovered from a panic in a hook", "stage", stage, "panic", r)
+		}
+	}()
+
+	f()
 }
 
 // merges attributes from the given EvaluationContexts with the nth EvaluationContext taking precedence in case
