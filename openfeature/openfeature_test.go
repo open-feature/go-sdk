@@ -814,6 +814,57 @@ func TestReplaceUncomparableProvider(t *testing.T) {
 	}
 }
 
+// pointerFieldProvider is a comparable value-type provider: two of them are ==
+// only when they share the same config pointer.
+type pointerFieldProvider struct {
+	NoopProvider
+	config   *string
+	shutdown chan any
+}
+
+func (p pointerFieldProvider) Init(EvaluationContext) error { return nil }
+
+func (p pointerFieldProvider) Shutdown() { p.shutdown <- p.config }
+
+// Replacing a comparable value-type provider with a distinct one that is only
+// deeply equal to it must still shut down the replaced provider.
+func TestReplaceDeeplyEqualProvider(t *testing.T) {
+	tests := map[string][]APIOption{
+		"default provider": nil,
+		"domain provider":  {WithDomain("domain")},
+	}
+
+	for name, opts := range tests {
+		t.Run(name, func(t *testing.T) {
+			api := newAPI()
+			t.Cleanup(func() { _ = api.Shutdown(t.Context()) })
+
+			// Both providers share the channel, so they differ only by pointer.
+			shutdown := make(chan any, 2)
+			oldConfig, newConfig := "config", "config"
+			oldProvider := pointerFieldProvider{config: &oldConfig, shutdown: shutdown}
+			newProvider := pointerFieldProvider{config: &newConfig, shutdown: shutdown}
+
+			if err := api.SetProviderAndWait(t.Context(), oldProvider, opts...); err != nil {
+				t.Fatalf("setting the first provider: %v", err)
+			}
+			if err := api.SetProviderAndWait(t.Context(), newProvider, opts...); err != nil {
+				t.Fatalf("replacing the provider: %v", err)
+			}
+
+			select {
+			case got := <-shutdown:
+				if got != any(&oldConfig) {
+					t.Error("the current provider was shut down instead of the replaced one")
+				}
+			case <-time.After(time.Second):
+				t.Error("the replaced provider was not shut down")
+			}
+			expectTimeout(t, shutdown, "the current provider was shut down")
+		})
+	}
+}
+
 func use(vals ...any) {
 	for _, val := range vals {
 		_ = val
