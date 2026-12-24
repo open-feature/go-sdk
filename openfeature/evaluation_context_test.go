@@ -106,7 +106,7 @@ func TestRequirement_3_2_2(t *testing.T) {
 			"user":               2,
 		},
 	}
-	transactionCtx := WithTransactionContext(t.Context(), transactionEvalCtx)
+	transactionCtx := ContextWithEvaluationContext(t.Context(), transactionEvalCtx)
 
 	mockProvider := NewMockFeatureProvider(ctrl)
 	mockProvider.EXPECT().Metadata().AnyTimes()
@@ -172,11 +172,11 @@ func TestEvaluationContext_AttributesNotPassedByReference(t *testing.T) {
 func TestRequirement_3_3_1(t *testing.T) {
 	t.Run("The API MUST have a method for setting the evaluation context of the transaction context propagator for the current transaction.", func(t *testing.T) {
 		ctx := t.Context()
-		ctx = WithTransactionContext(ctx, EvaluationContext{})
+		ctx = ContextWithEvaluationContext(ctx, EvaluationContext{})
 		val, ok := ctx.Value(internal.TransactionContext).(EvaluationContext)
 
 		if !ok {
-			t.Fatalf("failed to find transcation context set from WithTransactionContext: %v", val)
+			t.Fatalf("failed to find transaction context set from ContextWithEvaluationContext: %v", val)
 		}
 	})
 }
@@ -218,7 +218,7 @@ func TestMergeTransactionContext(t *testing.T) {
 		"overwrite": "new",
 	})
 
-	ctx := WithTransactionContext(t.Context(), oldEvalCtx)
+	ctx := ContextWithEvaluationContext(t.Context(), oldEvalCtx)
 	ctx = MergeTransactionContext(ctx, newEvalCtx)
 
 	expectedMergedEvalCtx := EvaluationContext{
@@ -230,7 +230,7 @@ func TestMergeTransactionContext(t *testing.T) {
 		},
 	}
 
-	finalTransactionContext := TransactionContext(ctx)
+	finalTransactionContext := EvaluationContextFromContext(ctx)
 
 	if finalTransactionContext.targetingKey != expectedMergedEvalCtx.targetingKey {
 		t.Errorf(
@@ -246,5 +246,39 @@ func TestMergeTransactionContext(t *testing.T) {
 			finalTransactionContext.Attributes(),
 			expectedMergedEvalCtx.Attributes(),
 		)
+	}
+}
+
+func TestContextEvaluationContextFunctions(t *testing.T) {
+	t.Run("empty context returns empty EvaluationContext", func(t *testing.T) {
+		got := EvaluationContextFromContext(t.Context())
+		if got.TargetingKey() != "" || len(got.Attributes()) != 0 {
+			t.Fatalf("expected empty EvaluationContext, got targetingKey=%q attrs=%v", got.TargetingKey(), got.Attributes())
+		}
+	})
+
+	t.Run("round-trips EvaluationContext via ContextWithEvaluationContext", func(t *testing.T) {
+		want := NewEvaluationContext("user-123", map[string]any{"role": "admin"})
+		ctx := ContextWithEvaluationContext(t.Context(), want)
+		got := EvaluationContextFromContext(ctx)
+		if got.TargetingKey() != want.TargetingKey() || !reflect.DeepEqual(got.Attributes(), want.Attributes()) {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestWithTransactionContext(t *testing.T) {
+	want := NewEvaluationContext("legacy-user", map[string]any{"tier": "pro"})
+	ctx := WithTransactionContext(t.Context(), want)
+	if got := EvaluationContextFromContext(ctx); got.TargetingKey() != want.TargetingKey() || !reflect.DeepEqual(got.Attributes(), want.Attributes()) {
+		t.Fatalf("EvaluationContextFromContext after WithTransactionContext = %+v, want %+v", got, want)
+	}
+}
+
+func TestTransactionContext(t *testing.T) {
+	want := NewEvaluationContext("legacy-user", map[string]any{"tier": "pro"})
+	ctx := ContextWithEvaluationContext(t.Context(), want)
+	if got := TransactionContext(ctx); got.TargetingKey() != want.TargetingKey() || !reflect.DeepEqual(got.Attributes(), want.Attributes()) {
+		t.Fatalf("TransactionContext after ContextWithEvaluationContext = %+v, want %+v", got, want)
 	}
 }

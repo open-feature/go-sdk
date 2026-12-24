@@ -651,7 +651,7 @@ func (c *Client) Track(ctx context.Context, trackingEventName string, evalCtx Ev
 //   - invocation (highest precedence)
 func (c *Client) forTracking(ctx context.Context, evalCtx EvaluationContext) (Tracker, EvaluationContext) {
 	provider, _, globalEvalCtx := c.providerBinding(c.metadata.domain)
-	evalCtx = mergeContexts(evalCtx, c.EvaluationContext(), TransactionContext(ctx), globalEvalCtx)
+	evalCtx = mergeContexts(evalCtx, c.EvaluationContext(), EvaluationContextFromContext(ctx), globalEvalCtx)
 	trackingProvider, ok := provider.(Tracker)
 	if !ok {
 		trackingProvider = NoopProvider{}
@@ -681,7 +681,7 @@ func (c *Client) evaluate(
 	// ensure that the same provider & hooks are used across this transaction to avoid unexpected behaviour
 	provider, globalHooks, globalEvalCtx := c.providerBinding(c.metadata.domain)
 
-	evalCtx = mergeContexts(evalCtx, c.EvaluationContext(), TransactionContext(ctx), globalEvalCtx) // API (global) -> transaction -> client -> invocation
+	evalCtx = mergeContexts(evalCtx, c.EvaluationContext(), EvaluationContextFromContext(ctx), globalEvalCtx) // API (global) -> transaction -> client -> invocation
 	var clientHooks []Hook
 	if ch := c.hookList.Load(); ch != nil {
 		clientHooks = *ch

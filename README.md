@@ -323,11 +323,11 @@ Transaction context can be set where specific data is available (e.g. an auth se
 ```go
 import "github.com/open-feature/go-sdk/openfeature"
 
-// set the TransactionContext
-ctx := openfeature.WithTransactionContext(context.TODO(), openfeature.EvaluationContext{})
+// set the transaction evaluation context
+ctx := openfeature.ContextWithEvaluationContext(context.TODO(), openfeature.EvaluationContext{})
 
-// get the TransactionContext from a context
-ec := openfeature.TransactionContext(ctx)
+// get the evaluation context from a context
+ec := openfeature.EvaluationContextFromContext(ctx)
 
 // merge an EvaluationContext with the existing TransactionContext, preferring
 // the context that is passed to MergeTransactionContext
