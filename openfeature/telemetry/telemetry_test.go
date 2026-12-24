@@ -298,3 +298,93 @@ func TestCreateEvaluationEvent_1_4_7_WithUnknownReason(t *testing.T) {
 		t.Errorf("Expected evaluation reason to be '%s', got '%s'", strings.ToLower(string(openfeature.UnknownReason)), event.Attributes[ResultReasonKey])
 	}
 }
+
+func TestCreateEvaluationEvent_1_4_14_ContextID(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		targetingKey string
+		flagMetadata openfeature.FlagMetadata
+		wantValue    string
+		wantPresent  bool
+	}{
+		{
+			name:         "omitted when targeting key empty and contextId missing",
+			targetingKey: "",
+			flagMetadata: openfeature.FlagMetadata{},
+			wantPresent:  false,
+		},
+		{
+			name:         "omitted when targeting key empty and contextId empty",
+			targetingKey: "",
+			flagMetadata: openfeature.FlagMetadata{
+				flagMetaContextIDKey: "",
+			},
+			wantPresent: false,
+		},
+		{
+			name:         "omitted when targeting key empty and contextId invalid",
+			targetingKey: "",
+			flagMetadata: openfeature.FlagMetadata{
+				flagMetaContextIDKey: 123,
+			},
+			wantPresent: false,
+		},
+		{
+			name:         "uses targeting key when contextId missing",
+			targetingKey: "target-key",
+			flagMetadata: openfeature.FlagMetadata{},
+			wantValue:    "target-key",
+			wantPresent:  true,
+		},
+		{
+			name:         "falls back to targeting key when contextId empty",
+			targetingKey: "target-key",
+			flagMetadata: openfeature.FlagMetadata{
+				flagMetaContextIDKey: "",
+			},
+			wantValue:   "target-key",
+			wantPresent: true,
+		},
+		{
+			name:         "uses metadata contextId when targeting key empty",
+			targetingKey: "",
+			flagMetadata: openfeature.FlagMetadata{
+				flagMetaContextIDKey: "metadata-context",
+			},
+			wantValue:   "metadata-context",
+			wantPresent: true,
+		},
+		{
+			name:         "prefers metadata contextId over targeting key",
+			targetingKey: "target-key",
+			flagMetadata: openfeature.FlagMetadata{
+				flagMetaContextIDKey: "metadata-context",
+			},
+			wantValue:   "metadata-context",
+			wantPresent: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hookContext := openfeature.NewHookContext(
+				"flag", openfeature.Boolean, false,
+				openfeature.NewClientMetadata("client"), openfeature.Metadata{Name: "provider"},
+				openfeature.NewEvaluationContext(test.targetingKey, nil),
+			)
+			details := openfeature.InterfaceEvaluationDetails{
+				EvaluationDetails: openfeature.EvaluationDetails{
+					ResolutionDetail: openfeature.ResolutionDetail{
+						FlagMetadata: test.flagMetadata,
+					},
+				},
+			}
+			event := CreateEvaluationEvent(hookContext, details)
+			got, ok := event.Attributes[ContextIDKey]
+			if ok != test.wantPresent {
+				t.Fatalf("expected %s presence=%v, got %v (value=%#v)", ContextIDKey, test.wantPresent, ok, got)
+			}
+			if test.wantPresent && got != test.wantValue {
+				t.Errorf("expected %s=%q, got %#v", ContextIDKey, test.wantValue, got)
+			}
+		})
+	}
+}
