@@ -144,8 +144,11 @@ func (i *InMemoryProvider) ObjectEvaluation(ctx context.Context, flag string, de
 		result = resolveFlag
 	} else {
 		result = defaultValue
-		detail.Reason = openfeature.ErrorReason
-		detail.ResolutionError = openfeature.NewTypeMismatchResolutionError("incorrect type association")
+		// Keep an error reported by the ContextEvaluator.
+		if detail.Error() == nil {
+			detail.Reason = openfeature.ErrorReason
+			detail.ResolutionError = openfeature.NewTypeMismatchResolutionError("incorrect type association")
+		}
 	}
 
 	return openfeature.InterfaceResolutionDetail{
@@ -298,6 +301,12 @@ func genericResolve[T comparable](value any, defaultValue T, detail *openfeature
 		case int64:
 			return any(float64(v)).(T)
 		}
+	}
+
+	// A ContextEvaluator that failed may return no value; keep the error it
+	// reported instead of replacing it with a type mismatch.
+	if detail.Error() != nil {
+		return defaultValue
 	}
 
 	// If no conversion worked, return error
