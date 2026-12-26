@@ -17,6 +17,7 @@ const defaultDomain = ""
 // Usage of channels help with concurrency and adhere to the principal of sharing memory by communication.
 type eventExecutor struct {
 	states                   sync.Map
+	lastErrorDetails         map[string]ProviderEventDetails
 	defaultProviderReference providerReference
 	namedProviderReference   map[string]providerReference
 	activeSubscriptions      []providerReference
@@ -33,6 +34,7 @@ type eventExecutor struct {
 func newEventExecutor() *eventExecutor {
 	executor := eventExecutor{
 		states:                 sync.Map{},
+		lastErrorDetails:       map[string]ProviderEventDetails{},
 		namedProviderReference: map[string]providerReference{},
 		activeSubscriptions:    []providerReference{},
 		apiRegistry:            map[EventType][]EventCallback{},
@@ -64,8 +66,9 @@ func newScopedCallback(client string) scopedCallback {
 }
 
 type eventPayload struct {
-	event   Event
-	handler FeatureProvider
+	event      Event
+	handlerRef providerReference
+	flushDone  chan struct{}
 }
 
 // AddHandler adds an API(global) level handler
@@ -165,6 +168,34 @@ func (e *eventExecutor) GetClientRegistry(client string) scopedCallback {
 	return e.scopedRegistry[client]
 }
 
+func stateEvent(state State) (Event, bool) {
+	details := ProviderEventDetails{}
+	var eventType EventType
+	switch state {
+	case ReadyState:
+		eventType = ProviderReady
+		details.Message = "provider is in ready state"
+	case ErrorState:
+		eventType = ProviderError
+		details.Message = "provider is in error state"
+	case FatalState:
+		eventType = ProviderError
+		details.Message = "provider is in fatal state"
+		// Requirement 5.1.5: PROVIDER_ERROR events carry an error code. Handlers
+		// registered before the failure received PROVIDER_FATAL, so these do too.
+		details.ErrorCode = ProviderFatalCode
+	case StaleState:
+		eventType = ProviderStale
+		details.Message = "provider is in stale state"
+	default:
+		return Event{}, false
+	}
+	return Event{
+		EventType:            eventType,
+		ProviderEventDetails: details,
+	}, true
+}
+
 // registrationEvent reports the event a handler must receive immediately on
 // registration, per spec 5.3.3. The caller invokes the handler after releasing
 // e.mu, so a handler that registers another handler cannot deadlock on it.
@@ -174,31 +205,14 @@ func (e *eventExecutor) registrationEvent(domain string, providerReference provi
 		return EventDetails{}, false
 	}
 
-	var message string
-	var errorCode ErrorCode
-	if state == ReadyState && eventType == ProviderReady {
-		message = "provider is in ready state"
-	} else if state == ErrorState && eventType == ProviderError {
-		message = "provider is in error state"
-	} else if state == FatalState && eventType == ProviderError {
-		message = "provider is in fatal state"
-		// Requirement 5.1.5: PROVIDER_ERROR events carry an error code. Handlers
-		// registered before the failure received PROVIDER_FATAL, so these do too.
-		errorCode = ProviderFatalCode
-	} else if state == StaleState && eventType == ProviderStale {
-		message = "provider is in stale state"
-	}
-
-	if message == "" {
+	ev, ok := stateEvent(state)
+	if !ok || ev.EventType != eventType {
 		return EventDetails{}, false
 	}
 
 	return EventDetails{
-		ProviderName: providerReference.featureProvider.Metadata().Name,
-		ProviderEventDetails: ProviderEventDetails{
-			Message:   message,
-			ErrorCode: errorCode,
-		},
+		ProviderName:         providerReference.featureProvider.Metadata().Name,
+		ProviderEventDetails: ev.ProviderEventDetails,
 	}, true
 }
 
@@ -217,87 +231,241 @@ func (e *eventExecutor) State(domain string) State {
 	return state
 }
 
+func (e *eventExecutor) existingProviderStateLocked(ref providerReference) (State, ProviderEventDetails, bool) {
+	if e.defaultProviderReference.featureProvider != nil && e.defaultProviderReference.equals(ref) {
+		if state, ok := e.states.Load(defaultDomain); ok {
+			return state.(State), e.lastErrorDetails[defaultDomain], true
+		}
+	}
+	for domain, bound := range e.namedProviderReference {
+		if bound.featureProvider != nil && bound.equals(ref) {
+			if state, ok := e.states.Load(domain); ok {
+				return state.(State), e.lastErrorDetails[domain], true
+			}
+		}
+	}
+	return NotReadyState, ProviderEventDetails{}, false
+}
+
 // registerDefaultProvider registers the default FeatureProvider and remove the old default provider if available
-func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) {
+func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) providerReference {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	newProvider := newProviderRef(provider)
 	oldProvider := e.defaultProviderReference
+
+	prevRaw, prevOk := e.states.Load(defaultDomain)
+	prevState := NotReadyState
+	if prevOk {
+		prevState = prevRaw.(State)
+	}
+
+	// Preserve existing event-derived state when re-binding an already-active provider,
+	// and seed NOT_READY for new providers until initialization completes.
+	state := NotReadyState
+	existingState, existingErrDetails, existingOk := e.existingProviderStateLocked(newProvider)
+	if existingOk {
+		state = existingState
+		if state == ErrorState {
+			e.lastErrorDetails[defaultDomain] = existingErrDetails
+		} else {
+			delete(e.lastErrorDetails, defaultDomain)
+		}
+	} else {
+		delete(e.lastErrorDetails, defaultDomain)
+	}
 	e.defaultProviderReference = newProvider
+	e.states.Store(defaultDomain, state)
 
-	// A registered provider is NOT_READY until its initialization emits an event. Seeding the
-	// state here keeps the window between registration and that event from reporting the
-	// previous provider's status.
-	e.states.Store(defaultDomain, NotReadyState)
+	sub := e.startListeningAndShutdownOld(newProvider, oldProvider)
 
-	e.startListeningAndShutdownOld(newProvider, oldProvider)
+	if ownsLifecycleEvents(provider) && existingOk && (!prevOk || prevState != state || oldProvider.featureProvider == nil || !oldProvider.equals(newProvider)) {
+		if ev, ok := stateEvent(state); ok {
+			ev.ProviderName = provider.Metadata().Name
+			if state == ErrorState {
+				if existingErrDetails.ErrorCode != "" {
+					ev.ErrorCode = existingErrDetails.ErrorCode
+				}
+				if existingErrDetails.Message != "" {
+					ev.Message = existingErrDetails.Message
+				}
+			}
+			for domain, registry := range e.scopedRegistry {
+				if _, hasNamed := e.namedProviderReference[domain]; hasNamed {
+					continue
+				}
+				for _, c := range registry.callbacks[ev.EventType] {
+					e.executeHandler(*c, ev)
+				}
+			}
+		}
+	}
+
+	return sub
 }
 
 // registerNamedEventingProvider registers a named FeatureProvider and remove event listener for old named provider
-func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, provider FeatureProvider) {
+func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, provider FeatureProvider) providerReference {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	newProvider := newProviderRef(provider)
 
 	oldProvider := e.namedProviderReference[associatedClient]
+	prevEffective := oldProvider
+	if prevEffective.featureProvider == nil {
+		prevEffective = e.defaultProviderReference
+	}
+	prevState, prevOk := e.loadState(associatedClient)
+
+	// Preserve existing event-derived state when adding a binding for an already-active provider;
+	// otherwise seed NOT_READY so the domain does not inherit default provider status.
+	state := NotReadyState
+	existingState, existingErrDetails, existingOk := e.existingProviderStateLocked(newProvider)
+	if existingOk {
+		state = existingState
+		if state == ErrorState {
+			e.lastErrorDetails[associatedClient] = existingErrDetails
+		} else {
+			delete(e.lastErrorDetails, associatedClient)
+		}
+	} else {
+		delete(e.lastErrorDetails, associatedClient)
+	}
 	e.namedProviderReference[associatedClient] = newProvider
+	e.states.Store(associatedClient, state)
 
-	// Seed NOT_READY so the domain does not fall back to the default provider's state while its
-	// own provider is still initializing. triggerEvent overwrites this once init completes.
-	e.states.Store(associatedClient, NotReadyState)
+	sub := e.startListeningAndShutdownOld(newProvider, oldProvider)
 
-	e.startListeningAndShutdownOld(newProvider, oldProvider)
+	if ownsLifecycleEvents(provider) && existingOk && (!prevOk || prevState != state || prevEffective.featureProvider == nil || !prevEffective.equals(newProvider)) {
+		if ev, ok := stateEvent(state); ok {
+			ev.ProviderName = provider.Metadata().Name
+			if state == ErrorState {
+				if existingErrDetails.ErrorCode != "" {
+					ev.ErrorCode = existingErrDetails.ErrorCode
+				}
+				if existingErrDetails.Message != "" {
+					ev.Message = existingErrDetails.Message
+				}
+			}
+			for _, c := range e.scopedRegistry[associatedClient].callbacks[ev.EventType] {
+				e.executeHandler(*c, ev)
+			}
+		}
+	}
+
+	return sub
 }
 
 // startListeningAndShutdownOld is a helper to start concurrent listening to new provider events and  invoke shutdown
 // hook of the old provider if it's not bound by another subscription
-func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReference, oldReference providerReference) {
+func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReference, oldReference providerReference) providerReference {
 	// check if this provider already actively handled - 1:N binding capability
-	if !isRunning(newProvider, e.activeSubscriptions) {
-		e.activeSubscriptions = append(e.activeSubscriptions, newProvider)
-
+	var sub providerReference
+	if i := slices.IndexFunc(e.activeSubscriptions, newProvider.equals); i >= 0 {
+		sub = e.activeSubscriptions[i]
+	} else {
 		if v, ok := newProvider.featureProvider.(EventHandler); ok {
+			newProvider.flushCh = make(chan chan struct{})
+			newProvider.listenerDone = make(chan struct{})
+			e.activeSubscriptions = append(e.activeSubscriptions, newProvider)
+
 			// Ensure the event listener is running now that an event-emitting
 			// provider produces events on eventChan (started once, lazily).
 			e.startEventListener()
 
 			e.wg.Go(func() {
+				defer close(newProvider.listenerDone)
+				forward := func(event Event) bool {
+					// A select picks at random among ready cases, so check for the close
+					// first: a replaced provider must not forward an event it sends later.
+					select {
+					case <-newProvider.shutdownSemaphore:
+						return false
+					default:
+					}
+					select {
+					case e.eventChan <- eventPayload{
+						event:      event,
+						handlerRef: newProvider,
+					}:
+						return true
+					case <-newProvider.shutdownSemaphore:
+						return false
+					case <-e.done:
+						return false
+					}
+				}
+
 				// event handling of the new feature provider
+				eventCh := v.EventChannel()
 				for {
 					select {
-					case event, ok := <-v.EventChannel():
+					case event, ok := <-eventCh:
 						if !ok {
+							// Keep the subscription alive for pending flush barriers so queued events
+							// are still applied by startEventListener before flushProviderEvents returns.
+							eventCh = nil
+							continue
+						}
+						if !forward(event) {
 							return
 						}
-						// A select picks at random among ready cases, so check for the close
-						// first: a replaced provider must not forward an event it sends later.
+					case ack := <-newProvider.flushCh:
 						select {
 						case <-newProvider.shutdownSemaphore:
+							close(ack)
 							return
 						default:
 						}
+						// Bound the drain to the finite count of events already buffered on eventCh
+						// so a continuous background producer cannot block flush completion.
+						if eventCh != nil {
+							pending := len(eventCh)
+						drain:
+							for range pending {
+								select {
+								case event, ok := <-eventCh:
+									if !ok {
+										eventCh = nil
+										break drain
+									}
+									if !forward(event) {
+										close(ack)
+										return
+									}
+								default:
+									break drain
+								}
+							}
+						}
 						select {
-						case e.eventChan <- eventPayload{
-							event:   event,
-							handler: newProvider.featureProvider,
-						}:
+						case e.eventChan <- eventPayload{flushDone: ack}:
 						case <-newProvider.shutdownSemaphore:
+							close(ack)
+							return
+						case <-e.done:
+							close(ack)
 							return
 						}
 					case <-newProvider.shutdownSemaphore:
 						return
+					case <-e.done:
+						return
 					}
 				}
 			})
+		} else {
+			e.activeSubscriptions = append(e.activeSubscriptions, newProvider)
 		}
+		sub = newProvider
 	}
 
 	// shutdown old provider handling
 
 	// check if this provider is still bound - 1:N binding capability
 	if isBound(oldReference, e.defaultProviderReference, slices.Collect(maps.Values(e.namedProviderReference))) {
-		return
+		return sub
 	}
 
 	// Drop the old provider's subscription. With a 1:N binding, the subscription can belong
@@ -308,7 +476,7 @@ func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReferen
 		return r.shutdownSemaphore == oldReference.shutdownSemaphore || oldReference.equals(r)
 	})
 	if i < 0 {
-		return
+		return sub
 	}
 	subscription := e.activeSubscriptions[i]
 	e.activeSubscriptions = slices.Delete(e.activeSubscriptions, i, i+1)
@@ -316,11 +484,38 @@ func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReferen
 	_, ok := subscription.featureProvider.(EventHandler)
 	if !ok {
 		// no shutdown for non event handling provider
-		return
+		return sub
 	}
 
 	// The subscription was removed above, so no later replacement closes its semaphore again.
 	close(subscription.shutdownSemaphore)
+	return sub
+}
+
+// flushProviderEvents waits until every event already queued on the subscription's EventChannel
+// has been processed by startEventListener (so State and handlers reflect Init-time emissions).
+func (e *eventExecutor) flushProviderEvents(sub providerReference) {
+	if sub.flushCh == nil {
+		return
+	}
+
+	e.mu.Lock()
+	done := e.done
+	e.mu.Unlock()
+
+	ack := make(chan struct{})
+	select {
+	case sub.flushCh <- ack:
+		select {
+		case <-ack:
+		case <-sub.listenerDone:
+		case <-sub.shutdownSemaphore:
+		case <-done:
+		}
+	case <-sub.listenerDone:
+	case <-sub.shutdownSemaphore:
+	case <-done:
+	}
 }
 
 // startEventListener triggers the event listening of this executor.
@@ -333,7 +528,11 @@ func (e *eventExecutor) startEventListener() {
 					if !ok {
 						return
 					}
-					e.triggerEvent(payload.event, payload.handler)
+					if payload.flushDone != nil {
+						close(payload.flushDone)
+						continue
+					}
+					e.triggerEventWithRef(payload.event, payload.handlerRef)
 				case <-e.done:
 					return
 				}
@@ -344,25 +543,58 @@ func (e *eventExecutor) startEventListener() {
 
 // triggerEvent performs the actual event handling
 func (e *eventExecutor) triggerEvent(event Event, handler FeatureProvider) {
+	e.triggerEventWithRef(event, newProviderRef(handler))
+}
+
+func (e *eventExecutor) triggerEventWithRef(event Event, handlerRef providerReference) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	if handlerRef.shutdownSemaphore != nil {
+		select {
+		case <-handlerRef.shutdownSemaphore:
+			return
+		default:
+		}
+	}
+
 	// Per spec 5.3.5, write provider status BEFORE handlers run so every
 	// handler — including API-level — sees the new state.
-	handlerRef := newProviderRef(handler)
+	matchesRef := func(bound providerReference) bool {
+		// Match by subscription semaphore as well as equals so value-type providers with
+		// func fields still match the binding that registered them.
+		return (handlerRef.shutdownSemaphore != nil && bound.shutdownSemaphore == handlerRef.shutdownSemaphore) ||
+			bound.equals(handlerRef)
+	}
 	newState := stateFromEvent(event)
-	isDefault := e.defaultProviderReference.equals(handlerRef)
+	isDefault := matchesRef(e.defaultProviderReference)
 	var namedDomains []string
 	for domain, reference := range e.namedProviderReference {
-		if reference.equals(handlerRef) {
+		if matchesRef(reference) {
 			namedDomains = append(namedDomains, domain)
 			if event.EventType != ProviderConfigChange {
 				e.states.Store(domain, newState)
+				if newState == ErrorState {
+					e.lastErrorDetails[domain] = ProviderEventDetails{
+						ErrorCode: event.ErrorCode,
+						Message:   event.Message,
+					}
+				} else {
+					delete(e.lastErrorDetails, domain)
+				}
 			}
 		}
 	}
 	if isDefault && event.EventType != ProviderConfigChange {
 		e.states.Store(defaultDomain, newState)
+		if newState == ErrorState {
+			e.lastErrorDetails[defaultDomain] = ProviderEventDetails{
+				ErrorCode: event.ErrorCode,
+				Message:   event.Message,
+			}
+		} else {
+			delete(e.lastErrorDetails, defaultDomain)
+		}
 	}
 
 	// first run API handlers (after state has been written above)
