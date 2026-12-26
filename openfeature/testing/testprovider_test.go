@@ -178,7 +178,7 @@ func TestServeWithAnotherGoroutine(t *testing.T) {
 		handlerDone := make(chan struct{})
 		handler := func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
-			_ = openfeature.NewDefaultClient().Boolean(ctx, "myflag", false, openfeature.TransactionContext(ctx))
+			_ = openfeature.NewDefaultClient().Boolean(ctx, "myflag", false, openfeature.EvaluationContextFromContext(ctx))
 
 			select {
 			case <-r.Context().Done():

@@ -1134,7 +1134,7 @@ func TestTrack(t *testing.T) {
 			}
 			client := newClient("test-client", resolver, mocks.clientHandlerAPI)
 			client.SetEvaluationContext(test.inCtx.client)
-			ctx := WithTransactionContext(t.Context(), test.inCtx.txn)
+			ctx := ContextWithEvaluationContext(t.Context(), test.inCtx.txn)
 
 			// action
 			client.Track(ctx, test.eventName, test.inCtx.invocation, TrackingEventDetails{})
