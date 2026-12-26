@@ -339,7 +339,7 @@ func TestIsolatedAPI_ShutdownStopsEventExecutor(t *testing.T) {
 
 	instance := newAPI()
 
-	defaultProvider := struct {
+	defaultProvider := &struct {
 		FeatureProvider
 		EventHandler
 	}{NoopProvider{}, &ProviderEventing{c: make(chan Event, 1)}}
@@ -348,7 +348,7 @@ func TestIsolatedAPI_ShutdownStopsEventExecutor(t *testing.T) {
 		t.Fatalf("SetProvider on isolated instance: %v", err)
 	}
 
-	namedProvider := struct {
+	namedProvider := &struct {
 		FeatureProvider
 		EventHandler
 	}{NoopProvider{}, &ProviderEventing{c: make(chan Event, 1)}}
@@ -377,7 +377,7 @@ func TestIsolatedAPI_ShutdownWithContextStopsEventExecutor(t *testing.T) {
 
 	instance := newAPI()
 
-	eventingProvider := struct {
+	eventingProvider := &struct {
 		FeatureProvider
 		EventHandler
 	}{NoopProvider{}, &ProviderEventing{c: make(chan Event, 1)}}
@@ -408,7 +408,7 @@ func TestDomainStateWhileProviderInitializing(t *testing.T) {
 		t.Fatalf("expected the default provider to be READY, got %q", got)
 	}
 
-	initializing := struct {
+	initializing := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -521,7 +521,7 @@ func TestIsolatedAPI_ReplacedValueProviderStopsForwardingEvents(t *testing.T) {
 	defer goleak.VerifyNone(t)
 
 	instance := newAPI()
-	old := funcFieldEventingProvider{
+	old := &funcFieldEventingProvider{
 		ProviderEventing: ProviderEventing{c: make(chan Event, 1)},
 		hook:             func() {},
 	}
@@ -550,5 +550,27 @@ func TestIsolatedAPI_ReplacedValueProviderStopsForwardingEvents(t *testing.T) {
 
 	if err := instance.Shutdown(t.Context()); err != nil {
 		t.Errorf("Shutdown: %v", err)
+	}
+}
+
+type funcFieldProvider struct {
+	NoopProvider
+	hook func()
+}
+
+func TestIsolatedAPI_ReplacedFuncFieldProviderIsUnsubscribed(t *testing.T) {
+	instance := newAPI()
+	t.Cleanup(func() { _ = instance.Shutdown(t.Context()) })
+
+	for range 3 {
+		if err := instance.SetProviderAndWait(t.Context(), funcFieldProvider{hook: func() {}}); err != nil {
+			t.Fatalf("SetProviderAndWait: %v", err)
+		}
+	}
+
+	instance.eventExecutor.mu.Lock()
+	defer instance.eventExecutor.mu.Unlock()
+	if got := len(instance.eventExecutor.activeSubscriptions); got != 1 {
+		t.Errorf("expected 1 active subscription, got %d", got)
 	}
 }

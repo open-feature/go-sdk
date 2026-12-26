@@ -60,7 +60,9 @@ type FeatureProvider interface {
 type State string
 
 // StateHandler is the contract for initialization & shutdown.
-// FeatureProvider can opt in for this behavior by implementing the interface
+// FeatureProvider can opt in for this behavior by implementing the interface.
+// Providers implementing StateHandler must be registered as non-nil pointers
+// (for example, &MyProvider{}) so lifecycle identity tracking remains reliable.
 type StateHandler interface {
 	Init(evaluationContext EvaluationContext) error
 	Shutdown()
@@ -69,6 +71,8 @@ type StateHandler interface {
 // ContextAwareStateHandler extends StateHandler with context-aware initialization and shutdown
 // for providers that need to respect request timeouts and cancellation.
 // If a provider implements this interface, InitWithContext and ShutdownWithContext will be called instead of Init and Shutdown.
+// Providers implementing ContextAwareStateHandler must be registered as non-nil pointers
+// (for example, &MyProvider{}) so lifecycle identity tracking remains reliable.
 //
 // Use this interface when your provider needs to:
 // - Respect initialization/shutdown timeouts (e.g., network calls, database connections)
@@ -106,7 +110,9 @@ func (s *NoopStateHandler) Shutdown() {
 
 // Eventing
 
-// EventHandler is the eventing contract enforced for FeatureProvider
+// EventHandler is the eventing contract enforced for FeatureProvider.
+// Providers implementing EventHandler must be registered as non-nil pointers
+// (for example, &MyProvider{}) so subscription identity tracking remains reliable.
 type EventHandler interface {
 	EventChannel() <-chan Event
 }
