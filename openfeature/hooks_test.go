@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -799,17 +800,97 @@ func TestRequirement_4_4_2(t *testing.T) {
 	})
 }
 
+type panickingHook struct {
+	UnimplementedHook
+	before  error
+	inError bool
+	inFinal bool
+	ran     *[]string
+	name    string
+}
+
+func (h panickingHook) Before(context.Context, HookContext, HookHints) (*EvaluationContext, error) {
+	return nil, h.before
+}
+
+func (h panickingHook) Error(context.Context, HookContext, error, HookHints) {
+	*h.ran = append(*h.ran, h.name+".error")
+	if h.inError {
+		panic(h.name + " error hook panic")
+	}
+}
+
+func (h panickingHook) Finally(context.Context, HookContext, InterfaceEvaluationDetails, HookHints) {
+	*h.ran = append(*h.ran, h.name+".finally")
+	if h.inFinal {
+		panic(h.name + " finally hook panic")
+	}
+}
+
 // Requirement_4_4_3
 // If a `finally` hook abnormally terminates, evaluation MUST proceed, including the execution of any
 // remaining `finally` hooks.
-//
-// Is satisfied by the Finally hook func signature not returning an error.
+func TestRequirement_4_4_3(t *testing.T) {
+	t.Cleanup(resetSingleton)
+	if err := SetNamedProviderAndWait(t.Name(), NoopProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	first := panickingHook{ran: &ran, name: "first"}
+	second := panickingHook{ran: &ran, name: "second", inFinal: true}
+
+	client := NewClient(t.Name())
+	var value bool
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("panic escaped the evaluation: %v", r)
+			}
+		}()
+		value, err = client.BooleanValue(t.Context(), "a-flag", true, EvaluationContext{}, WithHooks(first, second))
+	}()
+
+	if err != nil || !value {
+		t.Errorf("expected the evaluation to proceed, got value %t and error %v", value, err)
+	}
+	if !slices.Equal(ran, []string{"second.finally", "first.finally"}) {
+		t.Errorf("expected the remaining finally hook to run, hooks ran: %v", ran)
+	}
+}
 
 // Requirement_4_4_4
 // If an `error` hook abnormally terminates, evaluation MUST proceed, including the execution of any remaining
 // `error` hooks.
-//
-// Is satisfied by the Error hook func signature not returning an error.
+func TestRequirement_4_4_4(t *testing.T) {
+	t.Cleanup(resetSingleton)
+	if err := SetNamedProviderAndWait(t.Name(), NoopProvider{}); err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	first := panickingHook{ran: &ran, name: "first", before: errors.New("before hook failure")}
+	second := panickingHook{ran: &ran, name: "second", inError: true}
+
+	client := NewClient(t.Name())
+	var value bool
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("panic escaped the evaluation: %v", r)
+			}
+		}()
+		value, err = client.BooleanValue(t.Context(), "a-flag", true, EvaluationContext{}, WithHooks(first, second))
+	}()
+
+	if err == nil || !value {
+		t.Errorf("expected the default value and the before hook error, got value %t and error %v", value, err)
+	}
+	want := []string{"second.error", "first.error", "second.finally", "first.finally"}
+	if !slices.Equal(ran, want) {
+		t.Errorf("expected the remaining error and finally hooks to run, hooks ran: %v", ran)
+	}
+}
 
 // Requirement_4_4_5
 // If an error occurs in the `before` or `after` hooks, the `error` hooks MUST be invoked.
