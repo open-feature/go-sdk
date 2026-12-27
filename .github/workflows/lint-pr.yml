@@ -23,3 +23,13 @@ jobs:
       - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # an empty squash-merged commit is attributed by release-please to every package
+      - name: Require changed files
+        env:
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          if [ "$CHANGED_FILES" -eq 0 ]; then
+            echo "::error::This pull request changes no files; close it instead of merging."
+            exit 1
+          fi
