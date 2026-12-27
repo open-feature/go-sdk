@@ -23,6 +23,7 @@ type eventExecutor struct {
 	apiRegistry              map[EventType][]EventCallback
 	scopedRegistry           map[string]scopedCallback
 	eventChan                chan eventPayload
+	generation               uint64
 	listenerRunning          bool
 	shutdownMu               sync.Mutex
 	mu                       sync.Mutex
@@ -347,11 +348,31 @@ func (e *eventExecutor) startEventListener() {
 	})
 }
 
+func (e *eventExecutor) currentGeneration() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.generation
+}
+
+// triggerInitEvent delivers an async provider initialization event only if no
+// shutdown has incremented the executor generation since registration.
+func (e *eventExecutor) triggerInitEvent(event Event, handler FeatureProvider, gen uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if gen != e.generation {
+		return
+	}
+	e.triggerEventLocked(event, handler)
+}
+
 // triggerEvent performs the actual event handling
 func (e *eventExecutor) triggerEvent(event Event, handler FeatureProvider) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.triggerEventLocked(event, handler)
+}
 
+func (e *eventExecutor) triggerEventLocked(event Event, handler FeatureProvider) {
 	// Per spec 5.3.5, write provider status BEFORE handlers run so every
 	// handler — including API-level — sees the new state.
 	handlerRef := newProviderRef(handler)
@@ -450,6 +471,7 @@ func (e *eventExecutor) shutdown() {
 	defer e.shutdownMu.Unlock()
 
 	e.mu.Lock()
+	e.generation++
 	// Close shutdown semaphores to signal all active provider goroutines to stop.
 	// Closing (rather than sending) ensures all waiting goroutines receive the signal.
 	for _, sub := range e.activeSubscriptions {

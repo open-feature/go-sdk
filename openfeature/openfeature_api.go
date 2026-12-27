@@ -254,11 +254,12 @@ func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, pr
 
 func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider FeatureProvider) <-chan error {
 	errCh := make(chan error, 1)
+	gen := a.eventExecutor.currentGeneration()
 
 	// Initialize new provider async. The caller may wait on the channel.
-	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, domain string) {
+	go func(executor *eventExecutor, evalCtx EvaluationContext, ctx context.Context, provider FeatureProvider, domain string, gen uint64) {
 		event, err := initializerWithContext(ctx, provider, evalCtx)
-		executor.triggerEvent(event, provider)
+		executor.triggerInitEvent(event, provider, gen)
 
 		if err != nil {
 			if domain == "" {
@@ -268,7 +269,7 @@ func (a *EvaluationAPI) initNew(ctx context.Context, domain string, newProvider 
 			}
 		}
 		errCh <- err
-	}(a.eventExecutor, a.evalCtx, ctx, newProvider, domain)
+	}(a.eventExecutor, a.evalCtx, ctx, newProvider, domain, gen)
 
 	return errCh
 }

@@ -715,3 +715,75 @@ func TestIsolatedAPI_ReuseAfterShutdown(t *testing.T) {
 		t.Fatalf("final Shutdown: %v", err)
 	}
 }
+
+// A late initialization completion from before Shutdown must be discarded after
+// Shutdown and reuse, even when the same provider pointer is re-registered.
+func TestIsolatedAPI_LateInitIgnoredAfterShutdownAndReuse(t *testing.T) {
+	startLeakTest(t)
+	defer goleak.VerifyNone(t)
+
+	instance := newAPI()
+	client := instance.NewClient()
+
+	firstInitStarted := make(chan struct{})
+	releaseFirstInit := make(chan struct{})
+	var initCount sync.Mutex
+	calls := 0
+
+	provider := &struct {
+		NoopProvider
+		*stateHandlerForTests
+	}{
+		stateHandlerForTests: &stateHandlerForTests{
+			initF: func(EvaluationContext) error {
+				initCount.Lock()
+				calls++
+				call := calls
+				initCount.Unlock()
+				if call == 1 {
+					close(firstInitStarted)
+					<-releaseFirstInit
+					return context.DeadlineExceeded
+				}
+				return nil
+			},
+		},
+	}
+
+	if err := instance.SetProvider(t.Context(), provider); err != nil {
+		t.Fatalf("initial SetProvider: %v", err)
+	}
+	<-firstInitStarted
+
+	if err := instance.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown while init pending: %v", err)
+	}
+
+	// Re-register the same provider pointer; the second init succeeds immediately.
+	if err := instance.SetProviderAndWait(t.Context(), provider); err != nil {
+		t.Fatalf("SetProviderAndWait after Shutdown: %v", err)
+	}
+	if got := client.State(); got != ReadyState {
+		t.Fatalf("expected READY after re-registration, got %q", got)
+	}
+
+	errorEvents := make(chan EventDetails, 1)
+	cb := func(details EventDetails) { errorEvents <- details }
+	instance.AddHandler(ProviderError, &cb)
+
+	// Allow the pre-shutdown failing Init goroutine to finish and ensure it does
+	// not emit ProviderError or overwrite ReadyState.
+	close(releaseFirstInit)
+	select {
+	case details := <-errorEvents:
+		t.Fatalf("stale pre-shutdown init emitted ProviderError: %+v", details)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if got := client.State(); got != ReadyState {
+		t.Errorf("expected READY to remain intact after stale init completion, got %q", got)
+	}
+
+	if err := instance.Shutdown(t.Context()); err != nil {
+		t.Fatalf("final Shutdown: %v", err)
+	}
+}
