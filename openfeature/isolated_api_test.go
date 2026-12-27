@@ -552,3 +552,166 @@ func TestIsolatedAPI_ReplacedValueProviderStopsForwardingEvents(t *testing.T) {
 		t.Errorf("Shutdown: %v", err)
 	}
 }
+
+type namedShutdownProvider struct {
+	*eventingProviderForTests
+	*stateHandlerForTests
+	name     string
+	evalBool bool
+}
+
+func (p *namedShutdownProvider) Metadata() Metadata {
+	return Metadata{Name: p.name}
+}
+
+func (p *namedShutdownProvider) BooleanEvaluation(context.Context, string, bool, FlattenedContext) BoolResolutionDetail {
+	return BoolResolutionDetail{Value: p.evalBool}
+}
+
+// Requirements 1.6.2, 1.7.6, 1.8.2: Shutdown on an isolated API instance must reset
+// providers, hooks, evaluation context, event handlers, and client states.
+func TestIsolatedAPI_ShutdownResetsState(t *testing.T) {
+	startLeakTest(t)
+	defer goleak.VerifyNone(t)
+
+	instance := newAPI()
+	defaultProvider := &namedShutdownProvider{
+		eventingProviderForTests: newEventingProviderForTests(),
+		stateHandlerForTests:     &stateHandlerForTests{},
+		name:                     "custom-default",
+		evalBool:                 true,
+	}
+	domainProvider := &namedShutdownProvider{
+		eventingProviderForTests: newEventingProviderForTests(),
+		stateHandlerForTests:     &stateHandlerForTests{},
+		name:                     "custom-domain",
+		evalBool:                 true,
+	}
+
+	if err := instance.SetProviderAndWait(t.Context(), defaultProvider); err != nil {
+		t.Fatalf("SetProviderAndWait default: %v", err)
+	}
+	if err := instance.SetProviderAndWait(t.Context(), domainProvider, WithDomain("scoped")); err != nil {
+		t.Fatalf("SetProviderAndWait domain: %v", err)
+	}
+
+	instance.SetEvaluationContext(NewEvaluationContext("tk", map[string]any{"global": "yes"}))
+
+	hookCalled := false
+	ctrl := gomock.NewController(t)
+	apiHook := NewMockHook(ctrl)
+	apiHook.EXPECT().Before(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, HookContext, HookHints) (*EvaluationContext, error) {
+		hookCalled = true
+		return nil, nil
+	}).AnyTimes()
+	apiHook.EXPECT().After(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	apiHook.EXPECT().Finally(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	instance.AddHooks(apiHook)
+
+	received := make(chan EventDetails, 2)
+	apiCallback := func(details EventDetails) { received <- details }
+	clientCallback := func(details EventDetails) { received <- details }
+	instance.AddHandler(ProviderConfigChange, &apiCallback)
+
+	defaultClient := instance.NewClient()
+	domainClient := instance.NewClient(WithDomain("scoped"))
+	domainClient.AddHandler(ProviderConfigChange, &clientCallback)
+
+	if got := defaultClient.State(); got != ReadyState {
+		t.Fatalf("expected default client READY before shutdown, got %q", got)
+	}
+	if got := domainClient.State(); got != ReadyState {
+		t.Fatalf("expected domain client READY before shutdown, got %q", got)
+	}
+
+	if err := instance.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	if got := defaultClient.State(); got != NotReadyState {
+		t.Errorf("expected default client NOT_READY after shutdown (1.7.6), got %q", got)
+	}
+	if got := domainClient.State(); got != NotReadyState {
+		t.Errorf("expected domain client NOT_READY after shutdown (1.7.6), got %q", got)
+	}
+	if got := instance.getProviderMetadata().Name; got != (NoopProvider{}).Metadata().Name {
+		t.Errorf("expected NoopProvider metadata after shutdown, got %q", got)
+	}
+	if got := instance.getDomainProviderMetadata("scoped").Name; got != (NoopProvider{}).Metadata().Name {
+		t.Errorf("expected NoopProvider metadata for domain after shutdown, got %q", got)
+	}
+	if len(instance.getHooks()) != 0 {
+		t.Errorf("expected API hooks to be cleared after shutdown, got %d", len(instance.getHooks()))
+	}
+	if instance.evalCtx.TargetingKey() != "" || len(instance.evalCtx.Attributes()) != 0 {
+		t.Errorf("expected evaluation context to be reset after shutdown, got %+v", instance.evalCtx)
+	}
+	if len(instance.eventExecutor.GetAPIRegistry()) != 0 {
+		t.Errorf("expected API event registry to be cleared after shutdown")
+	}
+
+	// Evaluating on existing clients must now use NoopProvider and not run old API hooks.
+	gotVal, err := defaultClient.BooleanValue(t.Context(), "flag", false, EvaluationContext{})
+	if err != nil || gotVal {
+		t.Errorf("expected default evaluation (false, nil) after shutdown, got (%v, %v)", gotVal, err)
+	}
+	if hookCalled {
+		t.Error("API hook ran after Shutdown")
+	}
+
+	// Old provider events must not reach cleared handlers.
+	defaultProvider.Invoke(Event{ProviderName: "old", EventType: ProviderConfigChange})
+	select {
+	case details := <-received:
+		t.Errorf("received stale event after Shutdown: %+v", details)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// Reusing an isolated API instance after Shutdown must not panic (issue #555)
+// and must re-arm event listening and provider lifecycle cleanly.
+func TestIsolatedAPI_ReuseAfterShutdown(t *testing.T) {
+	startLeakTest(t)
+	defer goleak.VerifyNone(t)
+
+	instance := newAPI()
+	client := instance.NewClient()
+
+	first := newEventingProviderForTests()
+	if err := instance.SetProviderAndWait(t.Context(), first); err != nil {
+		t.Fatalf("first SetProviderAndWait: %v", err)
+	}
+	if err := instance.Shutdown(t.Context()); err != nil {
+		t.Fatalf("first Shutdown: %v", err)
+	}
+	// Idempotent second Shutdown must not panic with close of closed channel.
+	if err := instance.Shutdown(t.Context()); err != nil {
+		t.Fatalf("idempotent Shutdown: %v", err)
+	}
+
+	second := newEventingProviderForTests()
+	if err := instance.SetProviderAndWait(t.Context(), second); err != nil {
+		t.Fatalf("SetProviderAndWait after Shutdown: %v", err)
+	}
+	if got := client.State(); got != ReadyState {
+		t.Fatalf("expected client READY after re-registering provider, got %q", got)
+	}
+
+	received := make(chan EventDetails, 1)
+	callback := func(details EventDetails) { received <- details }
+	instance.AddHandler(ProviderConfigChange, &callback)
+
+	second.Invoke(Event{ProviderName: "reused", EventType: ProviderConfigChange})
+	select {
+	case details := <-received:
+		if details.ProviderName != "reused" {
+			t.Errorf("expected ProviderName %q, got %q", "reused", details.ProviderName)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("handler on reused API instance did not receive event")
+	}
+
+	if err := instance.Shutdown(t.Context()); err != nil {
+		t.Fatalf("final Shutdown: %v", err)
+	}
+}

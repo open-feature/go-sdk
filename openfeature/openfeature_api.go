@@ -419,6 +419,13 @@ func (a *EvaluationAPI) Shutdown(ctx context.Context) error {
 	// Release all provider bindings so providers can be re-registered elsewhere.
 	a.unbindAllProvidersLocked()
 
+	// Reset API state per spec 1.6.2 / 1.7.6 / 1.8.2 so isolated instances
+	// return to defaults and can be reused cleanly after Shutdown.
+	a.defaultProvider = NoopProvider{}
+	a.domainProviders = map[string]FeatureProvider{}
+	a.hks = []Hook{}
+	a.evalCtx = EvaluationContext{}
+
 	return errors.Join(errs...)
 }
 

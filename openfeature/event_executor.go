@@ -23,8 +23,8 @@ type eventExecutor struct {
 	apiRegistry              map[EventType][]EventCallback
 	scopedRegistry           map[string]scopedCallback
 	eventChan                chan eventPayload
-	once                     sync.Once
-	shutdownOnce             sync.Once
+	listenerRunning          bool
+	shutdownMu               sync.Mutex
 	mu                       sync.Mutex
 	done                     chan struct{}
 	wg                       sync.WaitGroup
@@ -324,21 +324,26 @@ func (e *eventExecutor) startListeningAndShutdownOld(newProvider providerReferen
 }
 
 // startEventListener triggers the event listening of this executor.
+// Must be called with e.mu held.
 func (e *eventExecutor) startEventListener() {
-	e.once.Do(func() {
-		e.wg.Go(func() {
-			for {
-				select {
-				case payload, ok := <-e.eventChan:
-					if !ok {
-						return
-					}
-					e.triggerEvent(payload.event, payload.handler)
-				case <-e.done:
+	if e.listenerRunning {
+		return
+	}
+	e.listenerRunning = true
+	done := e.done
+	eventChan := e.eventChan
+	e.wg.Go(func() {
+		for {
+			select {
+			case payload, ok := <-eventChan:
+				if !ok {
 					return
 				}
+				e.triggerEvent(payload.event, payload.handler)
+			case <-done:
+				return
 			}
-		})
+		}
 	})
 }
 
@@ -438,27 +443,51 @@ func isBound(provider providerReference, defaultProvider providerReference, name
 		slices.ContainsFunc(namedProviders, provider.equals)
 }
 
-// shutdown stops the event executor's goroutine and waits for it to complete.
-// This should be called when the event executor is no longer needed to prevent goroutine leaks.
+// shutdown stops the event executor's goroutines, clears all registered handlers,
+// provider references, and states, and re-arms the executor for reuse after Shutdown.
 func (e *eventExecutor) shutdown() {
-	e.shutdownOnce.Do(func() {
-		e.mu.Lock()
-		// Close shutdown semaphores to signal all active provider goroutines to stop
-		// Closing (rather than sending) ensures all waiting goroutines receive the signal
-		for _, sub := range e.activeSubscriptions {
-			close(sub.shutdownSemaphore)
-		}
-		e.mu.Unlock()
+	e.shutdownMu.Lock()
+	defer e.shutdownMu.Unlock()
 
-		// Close the done channel to stop the main event listener
-		close(e.done)
-
-		// Wait for all goroutines to finish
-		e.wg.Wait()
-
-		// Drain any remaining events in the channel
-		for len(e.eventChan) > 0 {
-			<-e.eventChan
-		}
+	e.mu.Lock()
+	// Close shutdown semaphores to signal all active provider goroutines to stop.
+	// Closing (rather than sending) ensures all waiting goroutines receive the signal.
+	for _, sub := range e.activeSubscriptions {
+		close(sub.shutdownSemaphore)
+	}
+	e.activeSubscriptions = []providerReference{}
+	e.defaultProviderReference = providerReference{}
+	e.namedProviderReference = map[string]providerReference{}
+	e.apiRegistry = map[EventType][]EventCallback{}
+	e.scopedRegistry = map[string]scopedCallback{}
+	e.states.Range(func(key, _ any) bool {
+		e.states.Delete(key)
+		return true
 	})
+
+	var doneToClose chan struct{}
+	if e.listenerRunning {
+		doneToClose = e.done
+		e.listenerRunning = false
+	}
+	e.mu.Unlock()
+
+	if doneToClose != nil {
+		// Close the done channel to stop the main event listener.
+		close(doneToClose)
+	}
+
+	// Wait for all goroutines to finish.
+	e.wg.Wait()
+
+	// Drain any remaining events in the channel before re-arming done.
+	for len(e.eventChan) > 0 {
+		<-e.eventChan
+	}
+
+	e.mu.Lock()
+	if !e.listenerRunning {
+		e.done = make(chan struct{})
+	}
+	e.mu.Unlock()
 }
