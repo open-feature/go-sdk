@@ -838,7 +838,7 @@ func (c *Client) errorHooks(ctx context.Context, hookCtx HookContext, hooks []Ho
 	// reverse order
 	for _, hook := range slices.Backward(hooks) {
 		// Requirement 4.4.4: a panicking error hook must not stop the remaining error hooks.
-		runContained("error", func() { hook.Error(ctx, hookCtx, err, options.hookHints) })
+		runContained(ctx, "error", func() { hook.Error(ctx, hookCtx, err, options.hookHints) })
 	}
 }
 
@@ -848,16 +848,16 @@ func (c *Client) finallyHooks(ctx context.Context, hookCtx HookContext, hooks []
 	// reverse order
 	for _, hook := range slices.Backward(hooks) {
 		// Requirement 4.4.3: a panicking finally hook must not stop the remaining finally hooks.
-		runContained("finally", func() { hook.Finally(ctx, hookCtx, evalDetails, options.hookHints) })
+		runContained(ctx, "finally", func() { hook.Finally(ctx, hookCtx, evalDetails, options.hookHints) })
 	}
 }
 
 // runContained runs a hook stage that has no way to report an error and absorbs a panic, so the
 // evaluation proceeds with the remaining hooks.
-func runContained(stage string, f func()) {
+func runContained(ctx context.Context, stage string, f func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("recovered from a panic in a hook", "stage", stage, "panic", r)
+			slog.ErrorContext(ctx, "recovered from a panic in a hook", slog.String("stage", stage), slog.Any("panic", r))
 		}
 	}()
 
