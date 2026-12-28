@@ -17,7 +17,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install mise and the shared toolchain
-        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - name: Module cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
@@ -40,7 +40,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install mise and the shared toolchain
-        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - name: Module cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         env:
@@ -53,7 +53,7 @@ jobs:
       - name: Run e2e tests
         run: mise run test:e2e
       - name: Upload coverage to Codecov (unit)
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           name: Code Coverage for GO SDK (unit)
           files: ./coverage-unit.out
@@ -62,7 +62,7 @@ jobs:
           verbose: true
           token: ${{ secrets.CODECOV_UPLOAD_TOKEN }}
       - name: Upload coverage to Codecov (e2e)
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           name: Code Coverage for GO SDK (e2e)
           files: ./coverage-e2e.out
@@ -70,3 +70,14 @@ jobs:
           fail_ci_if_error: true
           verbose: true
           token: ${{ secrets.CODECOV_UPLOAD_TOKEN }}
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: open-feature/.github/actions/ci-gate@ce08d12fe76df42671d9fe1c4ef973c6f9ca71ec # main
+        with:
+          needs-json: ${{ toJSON(needs) }}

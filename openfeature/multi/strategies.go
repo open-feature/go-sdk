@@ -178,9 +178,11 @@ func Evaluate[T FlagTypes](ctx context.Context, provider NamedProvider, flag str
 		resolution = resolveTyped(res.Value, res.ProviderResolutionDetail, defaultVal)
 	}
 
-	if resolution.FlagMetadata == nil {
-		resolution.FlagMetadata = make(of.FlagMetadata, 2)
-	}
+	// Copy the provider's metadata before adding to it: providers may return a map they
+	// share across evaluations, and the strategies add further keys to this copy.
+	metadata := make(of.FlagMetadata, len(resolution.FlagMetadata)+2)
+	maps.Copy(metadata, resolution.FlagMetadata)
+	resolution.FlagMetadata = metadata
 
 	resolution.FlagMetadata[MetadataProviderName] = provider.Name()
 	resolution.FlagMetadata[MetadataProviderType] = provider.Metadata().Name

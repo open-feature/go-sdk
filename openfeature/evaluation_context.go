@@ -57,12 +57,21 @@ func NewTargetlessEvaluationContext(attributes map[string]any) EvaluationContext
 	return NewEvaluationContext("", attributes)
 }
 
+// ContextWithEvaluationContext returns a copy of ctx embedding the provided EvaluationContext.
+func ContextWithEvaluationContext(ctx context.Context, ec EvaluationContext) context.Context {
+	return context.WithValue(ctx, internal.TransactionContext, ec)
+}
+
 // WithTransactionContext constructs a TransactionContext.
 //
 // ctx - the context to embed the EvaluationContext in
 // ec - the EvaluationContext to embed into the context
+//
+// Deprecated: WithTransactionContext will be removed in later versions. Use [ContextWithEvaluationContext] instead.
+//
+//go:fix inline
 func WithTransactionContext(ctx context.Context, ec EvaluationContext) context.Context {
-	return context.WithValue(ctx, internal.TransactionContext, ec)
+	return ContextWithEvaluationContext(ctx, ec)
 }
 
 // MergeTransactionContext merges the provided EvaluationContext with the current TransactionContext (if it exists)
@@ -70,17 +79,14 @@ func WithTransactionContext(ctx context.Context, ec EvaluationContext) context.C
 // ctx - the context to pull existing TransactionContext from
 // ec - the EvaluationContext to merge with the existing TransactionContext
 func MergeTransactionContext(ctx context.Context, ec EvaluationContext) context.Context {
-	oldTc := TransactionContext(ctx)
+	oldTc := EvaluationContextFromContext(ctx)
 	mergedTc := mergeContexts(ec, oldTc)
-	return WithTransactionContext(ctx, mergedTc)
+	return ContextWithEvaluationContext(ctx, mergedTc)
 }
 
-// TransactionContext extracts a EvaluationContext from the current
-// golang.org/x/net/context. if no EvaluationContext exist, it will construct
-// an empty EvaluationContext
-//
-// ctx - the context to pull EvaluationContext from
-func TransactionContext(ctx context.Context) EvaluationContext {
+// EvaluationContextFromContext extracts the EvaluationContext from ctx.
+// If no EvaluationContext exists, it returns an empty EvaluationContext.
+func EvaluationContextFromContext(ctx context.Context) EvaluationContext {
 	ec, ok := ctx.Value(internal.TransactionContext).(EvaluationContext)
 
 	if !ok {
@@ -88,4 +94,17 @@ func TransactionContext(ctx context.Context) EvaluationContext {
 	}
 
 	return ec
+}
+
+// TransactionContext extracts a EvaluationContext from the current
+// golang.org/x/net/context. if no EvaluationContext exist, it will construct
+// an empty EvaluationContext
+//
+// ctx - the context to pull EvaluationContext from
+//
+// Deprecated: TransactionContext will be removed in later versions. Use [EvaluationContextFromContext] instead.
+//
+//go:fix inline
+func TransactionContext(ctx context.Context) EvaluationContext {
+	return EvaluationContextFromContext(ctx)
 }

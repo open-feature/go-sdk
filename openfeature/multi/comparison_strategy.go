@@ -46,22 +46,17 @@ func defaultComparator(values []any) bool {
 		}
 		return true
 	default:
-		if current == nil {
-			return false // nilable values are not comparable
+		curVal := reflect.ValueOf(current)
+		if !curVal.IsValid() || !curVal.Comparable() {
+			return false
 		}
-		t := reflect.TypeOf(current)
-		if t.Comparable() {
-			set := map[any]struct{}{}
-			for _, v := range values {
-				if v == nil {
-					return false // nil is not comparable
-				}
-				set[v] = struct{}{}
+		for _, v := range values[1:] {
+			rv := reflect.ValueOf(v)
+			if !rv.IsValid() || !rv.Comparable() || v != current {
+				return false
 			}
-
-			return len(set) == 1
 		}
-		return false
+		return true
 	}
 }
 
@@ -83,14 +78,18 @@ func comparisonResolutionError(metadata of.FlagMetadata) of.ResolutionError {
 
 func evaluateComparison[T FlagTypes](providers []NamedProvider, fallbackProvider of.FeatureProvider, comparator Comparator) StrategyFn[T] {
 	return func(ctx context.Context, flag string, defaultValue T, evalCtx of.FlattenedContext) of.GenericResolutionDetail[T] {
-		if comparator == nil {
-			comparator = defaultComparator
+		// Resolved per evaluation: the strategy function is shared by every evaluation, so
+		// assigning the default to the captured comparator would skip the check below on
+		// all later evaluations, and race with concurrent ones.
+		compare := comparator
+		if compare == nil {
+			compare = defaultComparator
 			switch any(defaultValue).(type) {
 			case int8, int16, int32, int64, int, uint8, uint16, uint32, uint64, uint, uintptr, float32, float64, string, bool:
 				break
 			default:
-				// a nil default has no type to compare, see #546
-				if t := reflect.TypeOf(defaultValue); t == nil || !t.Comparable() {
+				// a nil or dynamically uncomparable default cannot be compared, see #546
+				if v := reflect.ValueOf(defaultValue); !v.IsValid() || !v.Comparable() {
 					// Impossible to evaluate strategy with expected result type
 					defaultResult := BuildDefaultResult(StrategyComparison, defaultValue, ErrAggregationNotAllowed)
 					defaultResult.FlagMetadata[MetadataFallbackUsed] = false
@@ -198,7 +197,7 @@ func evaluateComparison[T FlagTypes](providers []NamedProvider, fallbackProvider
 		for _, r := range resultValues {
 			resultsForComparison = append(resultsForComparison, r)
 		}
-		if comparator(resultsForComparison) {
+		if compare(resultsForComparison) {
 			metadata[MetadataFallbackUsed] = false
 			metadata[MetadataIsDefaultValue] = false
 			metadata[MetadataComparisonDisagreeingProviders] = []string{}

@@ -1,26 +1,23 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "github>open-feature/community-tooling"
-  ],
+  "extends": ["github>open-feature/community-tooling"],
   "packageRules": [
     {
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
+      "matchUpdateTypes": ["minor", "patch"],
       "matchCurrentVersion": "!/^0/",
       "automerge": true
     },
     {
       "description": "Lock file maintenance has no release timestamp. mise enforces minimum_release_age when it bumps mise.lock.",
-      "matchManagers": [
-        "mise"
-      ],
-      "matchUpdateTypes": [
-        "lockFileMaintenance"
-      ],
+      "matchManagers": ["mise"],
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "semanticCommitType": "ci",
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Use `ci` for github action workflow updates.",
+      "matchManagers": ["github-actions"],
+      "semanticCommitType": "ci"
     }
   ]
 }

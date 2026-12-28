@@ -16,8 +16,8 @@
     <img alt="Specification" src="https://img.shields.io/static/v1?label=specification&message=v0.7.0&color=yellow&style=for-the-badge" />
   </a>
   <!-- x-release-please-start-version -->
-  <a href="https://github.com/open-feature/go-sdk/releases/tag/v1.20.0">
-    <img alt="Release" src="https://img.shields.io/static/v1?label=release&message=v1.20.0&color=blue&style=for-the-badge" />
+  <a href="https://github.com/open-feature/go-sdk/releases/tag/v1.20.1">
+    <img alt="Release" src="https://img.shields.io/static/v1?label=release&message=v1.20.1&color=blue&style=for-the-badge" />
   </a>
   <!-- x-release-please-end -->
   <br/>
@@ -278,6 +278,8 @@ Some providers support additional events, such as `PROVIDER_CONFIGURATION_CHANGE
 
 Please refer to the documentation of the provider you're using to see what events are supported.
 
+Handler order is not guaranteed. Use `client.State()` if you need the current provider state.
+
 ```go
 import "github.com/open-feature/go-sdk/openfeature"
 
@@ -321,11 +323,11 @@ Transaction context can be set where specific data is available (e.g. an auth se
 ```go
 import "github.com/open-feature/go-sdk/openfeature"
 
-// set the TransactionContext
-ctx := openfeature.WithTransactionContext(context.TODO(), openfeature.EvaluationContext{})
+// set the transaction evaluation context
+ctx := openfeature.ContextWithEvaluationContext(context.TODO(), openfeature.EvaluationContext{})
 
-// get the TransactionContext from a context
-ec := openfeature.TransactionContext(ctx)
+// get the evaluation context from a context
+ec := openfeature.EvaluationContextFromContext(ctx)
 
 // merge an EvaluationContext with the existing TransactionContext, preferring
 // the context that is passed to MergeTransactionContext
