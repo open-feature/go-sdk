@@ -46,9 +46,9 @@ backend = "go:go.uber.org/mock/mockgen"
 specifiers = ["0.6.0"]
 
 [[tools."go:golang.org/x/vuln/cmd/govulncheck"]]
-version = "1.8.0"
+version = "1.11.0"
 backend = "go:golang.org/x/vuln/cmd/govulncheck"
-specifiers = ["1.8.0"]
+specifiers = ["v1.11.0"]
 
 [[tools.golangci-lint]]
 version = "2.16.0"

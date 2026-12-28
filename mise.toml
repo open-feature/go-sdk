@@ -35,7 +35,7 @@ run = "golangci-lint run --fix ./..."
 
 [tasks.govulncheck]
 description = "Report known vulnerabilities in the module and its dependencies"
-tools = { "go:golang.org/x/vuln/cmd/govulncheck" = "1.8.0" }
+tools = { "go:golang.org/x/vuln/cmd/govulncheck" = "v1.11.0" }
 run = "govulncheck ./..."
 
 [tasks.mockgen]
