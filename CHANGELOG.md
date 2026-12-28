@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.21.0](https://github.com/open-feature/go-sdk/compare/v1.20.1...v1.21.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **memprovider:** `InMemoryProvider.ObjectEvaluation` now returns the default value with `TYPE_MISMATCH` when a flag resolves to a scalar (boolean, string or number). Code that reads scalar variants through `ObjectValue` with `memprovider` or `TestProvider` must use the matching typed evaluation instead; maps, slices, structs and pointers are unaffected.
+
+### 🐛 Bug Fixes
+
+* avoid panic when replacing an uncomparable value-type provider ([#685](https://github.com/open-feature/go-sdk/issues/685)) ([b0da061](https://github.com/open-feature/go-sdk/commit/b0da061bf4cb997d46d7e15761923c1a29999e09))
+* give each event handler its own copy of the event details ([#679](https://github.com/open-feature/go-sdk/issues/679)) ([a07784b](https://github.com/open-feature/go-sdk/commit/a07784bd5c72be2afdada4c12930de30fd9dde94))
+* make client evaluation context and hooks concurrency-safe ([#682](https://github.com/open-feature/go-sdk/issues/682)) ([328b26e](https://github.com/open-feature/go-sdk/commit/328b26e3a6fc3e8a60713e41ad93da707d03118b))
+* **memprovider:** return TYPE_MISMATCH for scalar object evaluations ([#667](https://github.com/open-feature/go-sdk/issues/667)) ([206bfaf](https://github.com/open-feature/go-sdk/commit/206bfaf6c1f3c2b5847885bd54c4bacea7076fac)), refs [#666](https://github.com/open-feature/go-sdk/issues/666)
+* **multi:** copy provider flag metadata before adding strategy keys ([#687](https://github.com/open-feature/go-sdk/issues/687)) ([60e4766](https://github.com/open-feature/go-sdk/commit/60e4766268fc9454299d00368137069b1ea46182))
+* **multi:** resolve the default comparator per evaluation in StrategyComparison ([#678](https://github.com/open-feature/go-sdk/issues/678)) ([da63c39](https://github.com/open-feature/go-sdk/commit/da63c396242750c4f0cc37a5f543022520556076))
+* send PROVIDER_FATAL to error handlers registered in the fatal state ([#680](https://github.com/open-feature/go-sdk/issues/680)) ([d1bc7a5](https://github.com/open-feature/go-sdk/commit/d1bc7a571c54b209f7d07c276b9c33746b518cac)), refs [#676](https://github.com/open-feature/go-sdk/issues/676)
+* **telemetry:** omit empty feature_flag.context.id ([#713](https://github.com/open-feature/go-sdk/issues/713)) ([7651a04](https://github.com/open-feature/go-sdk/commit/7651a04a38865f149e69dc56a7473a5e4013e0b9)), refs [#563](https://github.com/open-feature/go-sdk/issues/563)
+
+
+### ✨ New Features
+
+* add ContextWithEvaluationContext and EvaluationContextFromContext, and deprecate WithTransactionContext and TransactionContext ([#712](https://github.com/open-feature/go-sdk/issues/712)) ([055834c](https://github.com/open-feature/go-sdk/commit/055834cdd54be497b700041d03b168264679bfc3))
+* add generic resolution error constructor and preserve wrapped causes ([#637](https://github.com/open-feature/go-sdk/issues/637)) ([40cc46b](https://github.com/open-feature/go-sdk/commit/40cc46b94e0d23091ee8fcddef7b34c1bcfcbdd2))
+
+
+### 🧹 Chore
+
+* **deps:** update dependency golangci-lint to v2.16.0 ([#690](https://github.com/open-feature/go-sdk/issues/690)) ([8b11c58](https://github.com/open-feature/go-sdk/commit/8b11c5857d013d92bf003147654cc98c31c312a4))
+* **deps:** update dependency goreleaser to v2.20.4 ([#681](https://github.com/open-feature/go-sdk/issues/681)) ([23d2777](https://github.com/open-feature/go-sdk/commit/23d2777263745503be49c995ba93ad07846f887d))
+* **deps:** update dependency goreleaser to v2.20.5 ([#686](https://github.com/open-feature/go-sdk/issues/686)) ([03550be](https://github.com/open-feature/go-sdk/commit/03550be1afc46eb0fa8f3448b3e3e6205db19cca))
+* **deps:** update dependency goreleaser to v2.20.6 ([#698](https://github.com/open-feature/go-sdk/issues/698)) ([21cf2db](https://github.com/open-feature/go-sdk/commit/21cf2db4588842efd0e0dd897b5d3f35a651f41d))
+* **deps:** update dependency goreleaser to v2.20.7 ([#716](https://github.com/open-feature/go-sdk/issues/716)) ([42343a7](https://github.com/open-feature/go-sdk/commit/42343a7e70f75fd762cb3e76e58a6207ecc26be4))
+* **deps:** update googleapis/release-please-action action to v5.0.1 ([#689](https://github.com/open-feature/go-sdk/issues/689)) ([32cc9f7](https://github.com/open-feature/go-sdk/commit/32cc9f78490356ed4d39c49c63d8dad7c8930283))
+* **deps:** update jdx/mise-action action to v5.6.0 ([#688](https://github.com/open-feature/go-sdk/issues/688)) ([f78e42a](https://github.com/open-feature/go-sdk/commit/f78e42a6dc97356ba670cb82be88d380644e7862))
+* **deps:** update module go:golang.org/x/vuln/cmd/govulncheck to v1.11.0 ([#725](https://github.com/open-feature/go-sdk/issues/725)) ([5e1f02c](https://github.com/open-feature/go-sdk/commit/5e1f02c3bf0f51c102a26a1a74d01a7ebb9a92dc))
+* **deps:** update module golang.org/x/text to v0.45.0 ([#692](https://github.com/open-feature/go-sdk/issues/692)) ([afe349f](https://github.com/open-feature/go-sdk/commit/afe349fd47d731e6077bd3e65d0b54bcefa41982))
+* update release please pipeline to support release immutability ([#661](https://github.com/open-feature/go-sdk/issues/661)) ([ae28fb8](https://github.com/open-feature/go-sdk/commit/ae28fb8da3011db5473e11294c7da2f2f18f448b))
+
 ## [1.20.1](https://github.com/open-feature/go-sdk/compare/v1.20.0...v1.20.1) (2026-12-05)
 
 
