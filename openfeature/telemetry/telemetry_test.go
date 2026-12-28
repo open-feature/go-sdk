@@ -77,25 +77,26 @@ func TestCreateEvaluationEvent_1_3_1_BasicEvent(t *testing.T) {
 	}
 
 	event := CreateEvaluationEvent(mockHookContext, mockDetails)
+	attrs := func(m map[string]string) map[string]string { return m }(event.Attributes)
 
-	if event.Name != "feature_flag.evaluation" {
-		t.Errorf("Expected event name to be 'feature_flag.evaluation', got '%s'", event.Name)
+	if FlagEvaluationKey != "feature_flag.evaluation" {
+		t.Errorf("Expected FlagEvaluationKey to be 'feature_flag.evaluation', got '%s'", FlagEvaluationKey)
 	}
 
-	if event.Attributes[FlagKey] != flagKey {
-		t.Errorf("Expected event attribute 'KEY' to be '%s', got '%s'", flagKey, event.Attributes[FlagKey])
+	if attrs[FlagKey] != flagKey {
+		t.Errorf("Expected event attribute 'KEY' to be '%s', got '%s'", flagKey, attrs[FlagKey])
 	}
 
-	if event.Attributes[ResultReasonKey] != strings.ToLower(string(openfeature.StaticReason)) {
-		t.Errorf("Expected evaluation reason to be '%s', got '%s'", strings.ToLower(string(openfeature.StaticReason)), event.Attributes[ResultReasonKey])
+	if attrs[ResultReasonKey] != strings.ToLower(string(openfeature.StaticReason)) {
+		t.Errorf("Expected evaluation reason to be '%s', got '%s'", strings.ToLower(string(openfeature.StaticReason)), attrs[ResultReasonKey])
 	}
 
-	if event.Attributes[ProviderNameKey] != "test-provider" {
-		t.Errorf("Expected provider name to be 'test-provider', got '%s'", event.Attributes[ProviderNameKey])
+	if attrs[ProviderNameKey] != "test-provider" {
+		t.Errorf("Expected provider name to be 'test-provider', got '%s'", attrs[ProviderNameKey])
 	}
 
-	if event.Attributes[ResultValueKey] != true {
-		t.Errorf("Expected event attribute 'VALUE' to be 'true', got '%v'", event.Attributes[ResultValueKey])
+	if val, ok := attrs[ResultValueKey]; ok {
+		t.Errorf("Expected event attribute %q to be omitted, got %q", ResultValueKey, val)
 	}
 }
 
@@ -128,16 +129,16 @@ func TestCreateEvaluationEvent_1_4_6_WithVariant(t *testing.T) {
 
 	event := CreateEvaluationEvent(mockHookContext, mockDetails)
 
-	if event.Name != "feature_flag.evaluation" {
-		t.Errorf("Expected event name to be 'feature_flag.evaluation', got '%s'", event.Name)
-	}
-
 	if event.Attributes[FlagKey] != flagKey {
 		t.Errorf("Expected event attribute 'KEY' to be '%s', got '%s'", flagKey, event.Attributes[FlagKey])
 	}
 
 	if event.Attributes[ResultVariantKey] != "true" {
 		t.Errorf("Expected event attribute 'VARIANT' to be 'true', got '%s'", event.Attributes[ResultVariantKey])
+	}
+
+	if val, ok := event.Attributes[ResultValueKey]; ok {
+		t.Errorf("Expected event attribute %q to be omitted, got %q", ResultValueKey, val)
 	}
 }
 

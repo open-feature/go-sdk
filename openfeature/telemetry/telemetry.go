@@ -15,11 +15,8 @@ import (
 // [Appendix D: Observability]: https://openfeature.dev/specification/appendix-d
 // [Semantic conventions for feature flags in logs]: https://opentelemetry.io/docs/specs/semconv/feature-flags/feature-flags-logs/
 type EvaluationEvent struct {
-	// Name is the name of the event.
-	// It is always "feature_flag.evaluation".
-	Name string
 	// Attributes represents the event's attributes.
-	Attributes map[string]any
+	Attributes map[string]string
 }
 
 // The OpenTelemetry compliant event attributes for flag evaluation.
@@ -46,9 +43,9 @@ const (
 )
 
 // CreateEvaluationEvent creates an [EvaluationEvent].
-// It is intended to be used in the `Finally` stage of a [openfeature.Hook].
+// It is intended to be used in the `Finally` stage of an [openfeature.Hook].
 func CreateEvaluationEvent(hookContext openfeature.HookContext, details openfeature.InterfaceEvaluationDetails) EvaluationEvent {
-	attributes := map[string]any{
+	attributes := map[string]string{
 		FlagKey:         hookContext.FlagKey(),
 		ProviderNameKey: hookContext.ProviderMetadata().Name,
 	}
@@ -60,8 +57,6 @@ func CreateEvaluationEvent(hookContext openfeature.HookContext, details openfeat
 
 	if details.Variant != "" {
 		attributes[ResultVariantKey] = details.Variant
-	} else {
-		attributes[ResultValueKey] = details.Value
 	}
 
 	if contextID, ok := details.FlagMetadata[flagMetaContextIDKey].(string); ok && contextID != "" {
@@ -80,7 +75,6 @@ func CreateEvaluationEvent(hookContext openfeature.HookContext, details openfeat
 
 	if details.Reason != openfeature.ErrorReason {
 		return EvaluationEvent{
-			Name:       FlagEvaluationKey,
 			Attributes: attributes,
 		}
 	}
@@ -95,7 +89,6 @@ func CreateEvaluationEvent(hookContext openfeature.HookContext, details openfeat
 	}
 
 	return EvaluationEvent{
-		Name:       FlagEvaluationKey,
 		Attributes: attributes,
 	}
 }
