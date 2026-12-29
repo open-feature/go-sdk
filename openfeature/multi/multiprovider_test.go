@@ -9,6 +9,7 @@ import (
 	"time"
 
 	of "github.com/open-feature/go-sdk/openfeature"
+	"github.com/open-feature/go-sdk/openfeature/isolated"
 	imp "github.com/open-feature/go-sdk/openfeature/memprovider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1386,4 +1387,102 @@ func (m *mockProviderWithEvents) Track(ctx context.Context, trackingEventName st
 	if m.MockTracker != nil {
 		m.MockTracker.Track(ctx, trackingEventName, evaluationContext, details)
 	}
+}
+
+func TestMultiProvider_ReinitializeAfterShutdown_NoEventProviders(t *testing.T) {
+	inMemory := imp.NewInMemoryProvider(map[string]imp.InMemoryFlag{})
+	mp, err := NewProvider(StrategyFirstMatch, WithProvider("mem", inMemory))
+	require.NoError(t, err)
+
+	ctx := t.Context()
+	require.NoError(t, mp.InitWithContext(ctx, of.EvaluationContext{}))
+	assert.Equal(t, of.ReadyState, mp.Status())
+	require.NoError(t, mp.ShutdownWithContext(ctx))
+	assert.Equal(t, of.NotReadyState, mp.Status())
+
+	require.NoError(t, mp.InitWithContext(ctx, of.EvaluationContext{}))
+	assert.Equal(t, of.ReadyState, mp.Status())
+	require.NoError(t, mp.ShutdownWithContext(ctx))
+	assert.Equal(t, of.NotReadyState, mp.Status())
+}
+
+func TestMultiProvider_ReinitializeAfterShutdown_EventingProvider(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	inner := newEventingProvider(ctrl, "eventer", nil)
+	mp, err := NewProvider(StrategyFirstMatch, WithProvider("eventer", inner))
+	require.NoError(t, err)
+	t.Cleanup(mp.Shutdown)
+
+	ctx := t.Context()
+	firstCh := mp.EventChannel()
+	require.NoError(t, mp.InitWithContext(ctx, of.EvaluationContext{}))
+
+	inner.emitConfigChange()
+	select {
+	case e, ok := <-firstCh:
+		require.True(t, ok)
+		assert.Equal(t, of.ProviderConfigChange, e.EventType)
+	case <-time.After(time.Second):
+		t.Fatal("expected config change event on first channel")
+	}
+
+	require.NoError(t, mp.ShutdownWithContext(ctx))
+	select {
+	case _, open := <-firstCh:
+		assert.False(t, open, "shutdown must close the previous outbound channel")
+	case <-time.After(time.Second):
+		t.Fatal("previous outbound channel was not closed by shutdown")
+	}
+
+	secondCh := mp.EventChannel()
+	require.NoError(t, mp.InitWithContext(ctx, of.EvaluationContext{}))
+	assert.Equal(t, of.ReadyState, mp.Status())
+
+	inner.emitConfigChange()
+	select {
+	case e, ok := <-secondCh:
+		require.True(t, ok)
+		assert.Equal(t, of.ProviderConfigChange, e.EventType)
+	case <-time.After(time.Second):
+		t.Fatal("expected config change event on reinitialized outbound channel")
+	}
+
+	require.NoError(t, mp.ShutdownWithContext(ctx))
+	select {
+	case _, open := <-secondCh:
+		assert.False(t, open, "second shutdown must close the replacement outbound channel")
+	case <-time.After(time.Second):
+		t.Fatal("replacement outbound channel was not closed by second shutdown")
+	}
+}
+
+func TestMultiProvider_ReinitializeAfterShutdown_ThroughSDK(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	inner := newEventingProvider(ctrl, "eventer", nil)
+	mp, err := NewProvider(StrategyFirstMatch, WithProvider("eventer", inner))
+	require.NoError(t, err)
+
+	ctx := t.Context()
+	api1 := isolated.NewAPI()
+	require.NoError(t, api1.SetProviderAndWait(ctx, mp))
+	require.NoError(t, api1.Shutdown(ctx))
+
+	api2 := isolated.NewAPI()
+
+	configChanged := make(chan of.EventDetails, 2)
+	cb := func(details of.EventDetails) {
+		configChanged <- details
+	}
+	api2.AddHandler(of.ProviderConfigChange, &cb)
+
+	require.NoError(t, api2.SetProviderAndWait(ctx, mp))
+	inner.emitConfigChange()
+
+	select {
+	case <-configChanged:
+	case <-time.After(time.Second):
+		t.Fatal("expected ProviderConfigChange handler to receive event after re-registering shut-down multi-provider")
+	}
+
+	require.NoError(t, api2.Shutdown(ctx))
 }
