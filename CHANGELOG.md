@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.21.1](https://github.com/open-feature/go-sdk/compare/v1.21.0...v1.21.1) (2026-12-30)
+
+
+### 🐛 Bug Fixes
+
+* **memprovider:** keep the ContextEvaluator's error instead of reporting TYPE_MISMATCH ([#696](https://github.com/open-feature/go-sdk/issues/696)) ([db893e1](https://github.com/open-feature/go-sdk/commit/db893e128dbf916eecac676233a5b7f5459758f4))
+
 ## [1.21.0](https://github.com/open-feature/go-sdk/compare/v1.20.1...v1.21.0) (2026-12-28)
 
 
