@@ -26,8 +26,8 @@ func TestEvaluation(t *testing.T) {
 		Options: &godog.Options{
 			Format: "pretty",
 			// Appendix B of the spec, via the `spec` submodule. The sibling suites
-			// (evaluation_v2, hooks, metadata, contextMerging) have no step
-			// definitions here yet and are tracked separately.
+			// (hooks, metadata, contextMerging) have no step definitions here yet
+			// and are tracked separately.
 			Paths: []string{"../spec/specification/assets/gherkin/evaluation.feature"},
 			// Strict, so an undefined step fails instead of silently passing.
 			Strict:   true,
