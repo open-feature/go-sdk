@@ -209,7 +209,12 @@ func contextEntriesForEachLevelDownTo(ctx context.Context, targetLevel, key, val
 	}
 	found := false
 	for _, level := range state.table {
-		if _, err := aContextEntryIsAddedToLevel(ctx, key, value, level); err != nil {
+		// Lower levels get their own value, so a wrong merge order is caught.
+		entry := level
+		if level == targetLevel {
+			entry = value
+		}
+		if _, err := aContextEntryIsAddedToLevel(ctx, key, entry, level); err != nil {
 			return ctx, err
 		}
 		if level == targetLevel {
