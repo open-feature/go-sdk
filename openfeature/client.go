@@ -71,9 +71,9 @@ func (c *Client) Metadata() ClientMetadata {
 }
 
 // AddHooks appends to the client's collection of any previously added hooks.
-// AddHooks must not be called concurrently with other calls to AddHooks
-// (or any other method that modifies hooks). It is safe to call while
-// flag evaluations are running.
+// It is safe to call concurrently, including with other calls to AddHooks and
+// with flag evaluations. A flag evaluation that has already started keeps the
+// hooks it started with.
 func (c *Client) AddHooks(hooks ...Hook) {
 	if len(hooks) == 0 {
 		return
@@ -114,8 +114,9 @@ func (c *Client) RemoveHandler(eventType EventType, callback EventCallback) {
 // SetEvaluationContext sets the client's evaluation context, replacing any
 // previously set context. It should be called after the client is created
 // and before it is used.
-// SetEvaluationContext must not be called concurrently with other calls to
-// SetEvaluationContext. It is safe to call while flag evaluations are running.
+// It is safe to call concurrently, including with other calls to
+// SetEvaluationContext and with flag evaluations. A flag evaluation or Track
+// call that has already started keeps the context it started with.
 func (c *Client) SetEvaluationContext(evalCtx EvaluationContext) {
 	c.evaluationContext.Store(&evalCtx)
 }
