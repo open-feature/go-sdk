@@ -86,6 +86,40 @@ func TestNewResolutionError(t *testing.T) {
 	})
 }
 
+func TestResolutionErrorConstructors(t *testing.T) {
+	tests := []struct {
+		name string
+		err  ResolutionError
+		code ErrorCode
+	}{
+		{"provider not ready", NewProviderNotReadyResolutionError("message"), ProviderNotReadyCode},
+		{"provider fatal", NewProviderFatalResolutionError("message"), ProviderFatalCode},
+		{"flag not found", NewFlagNotFoundResolutionError("message"), FlagNotFoundCode},
+		{"parse error", NewParseErrorResolutionError("message"), ParseErrorCode},
+		{"type mismatch", NewTypeMismatchResolutionError("message"), TypeMismatchCode},
+		{"targeting key missing", NewTargetingKeyMissingResolutionError("message"), TargetingKeyMissingCode},
+		{"invalid context", NewInvalidContextResolutionError("message"), InvalidContextCode},
+		{"general", NewGeneralResolutionError("message"), GeneralCode},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.err.code != tt.code {
+				t.Errorf("expected code %q, got %q", tt.code, tt.err.code)
+			}
+			if tt.err.message != "message" {
+				t.Errorf("expected message %q, got %q", "message", tt.err.message)
+			}
+			if unwrapped := errors.Unwrap(tt.err); unwrapped != nil {
+				t.Errorf("expected no wrapped error, got %v", unwrapped)
+			}
+			if !strings.Contains(tt.err.Error(), "message") {
+				t.Errorf("expected error to contain %q, got %q", "message", tt.err.Error())
+			}
+		})
+	}
+}
+
 func TestResolutionErrorWithOriginal(t *testing.T) {
 	tests := []struct {
 		name string
