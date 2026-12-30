@@ -254,21 +254,34 @@ func (h *hookIsolator) evaluate(ctx context.Context, flag string, flagType of.Ty
 	return evalDetails
 }
 
-// beforeHooks Executes all before hooks together, merging the changes to the [of.EvaluationContext] as it goes. The
-// return of this function is a merged version of the evaluation context
+// beforeHooks Executes all before hooks together, merging the changes to the [of.EvaluationContext] as it goes. Each
+// hook sees what earlier hooks returned, and the newest result takes precedence. The return of this function is the
+// merged evaluation context.
 func (h *hookIsolator) beforeHooks(ctx context.Context) (of.EvaluationContext, error) {
-	contexts := []of.EvaluationContext{h.capturedContext.EvaluationContext()}
+	hookCtx := h.capturedContext
 	for _, hook := range h.hooks {
-		resultEvalCtx, err := hook.Before(ctx, h.capturedContext, h.capturedHints)
+		resultEvalCtx, err := hook.Before(ctx, hookCtx, h.capturedHints)
 		if resultEvalCtx != nil {
-			contexts = append(contexts, *resultEvalCtx)
+			hookCtx = withEvalContext(hookCtx, mergeContexts(*resultEvalCtx, hookCtx.EvaluationContext()))
 		}
 		if err != nil {
-			return mergeContexts(contexts...), err
+			return hookCtx.EvaluationContext(), err
 		}
 	}
 
-	return mergeContexts(contexts...), nil
+	return hookCtx.EvaluationContext(), nil
+}
+
+// withEvalContext returns a copy of hookCtx carrying evalCtx as its evaluation context.
+func withEvalContext(hookCtx of.HookContext, evalCtx of.EvaluationContext) of.HookContext {
+	return of.NewHookContext(
+		hookCtx.FlagKey(),
+		hookCtx.FlagType(),
+		hookCtx.DefaultValue(),
+		hookCtx.ClientMetadata(),
+		hookCtx.ProviderMetadata(),
+		evalCtx,
+	)
 }
 
 // afterHooks executes all after [of.Hook] instances together.
