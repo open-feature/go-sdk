@@ -19,6 +19,7 @@ type eventExecutor struct {
 	states                   sync.Map
 	defaultProviderReference providerReference
 	namedProviderReference   map[string]providerReference
+	initSeq                  map[string]uint64
 	activeSubscriptions      []providerReference
 	apiRegistry              map[EventType][]EventCallback
 	scopedRegistry           map[string]scopedCallback
@@ -34,6 +35,7 @@ func newEventExecutor() *eventExecutor {
 	executor := eventExecutor{
 		states:                 sync.Map{},
 		namedProviderReference: map[string]providerReference{},
+		initSeq:                map[string]uint64{},
 		activeSubscriptions:    []providerReference{},
 		apiRegistry:            map[EventType][]EventCallback{},
 		scopedRegistry:         map[string]scopedCallback{},
@@ -218,9 +220,12 @@ func (e *eventExecutor) State(domain string) State {
 }
 
 // registerDefaultProvider registers the default FeatureProvider and remove the old default provider if available
-func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) {
+func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) uint64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	e.initSeq[defaultDomain]++
+	attempt := e.initSeq[defaultDomain]
 
 	newProvider := newProviderRef(provider)
 	oldProvider := e.defaultProviderReference
@@ -232,22 +237,28 @@ func (e *eventExecutor) registerDefaultProvider(provider FeatureProvider) {
 	e.states.Store(defaultDomain, NotReadyState)
 
 	e.startListeningAndShutdownOld(newProvider, oldProvider)
+	return attempt
 }
 
 // registerNamedEventingProvider registers a named FeatureProvider and remove event listener for old named provider
-func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, provider FeatureProvider) {
+func (e *eventExecutor) registerNamedEventingProvider(associatedClient string, provider FeatureProvider) uint64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	e.initSeq[associatedClient]++
+	attempt := e.initSeq[associatedClient]
+
 	newProvider := newProviderRef(provider)
 
 	oldProvider := e.namedProviderReference[associatedClient]
 	e.namedProviderReference[associatedClient] = newProvider
 
 	// Seed NOT_READY so the domain does not fall back to the default provider's state while its
-	// own provider is still initializing. triggerEvent overwrites this once init completes.
+	// own provider is still initializing. triggerInitEvent overwrites this once init completes.
 	e.states.Store(associatedClient, NotReadyState)
 
 	e.startListeningAndShutdownOld(newProvider, oldProvider)
+	return attempt
 }
 
 // startListeningAndShutdownOld is a helper to start concurrent listening to new provider events and  invoke shutdown
@@ -340,6 +351,54 @@ func (e *eventExecutor) startEventListener() {
 			}
 		})
 	})
+}
+
+// triggerInitEvent delivers an initialization lifecycle event strictly for the domain and attempt
+// that initiated it, ignoring stale completions after replacement or rebinding.
+func (e *eventExecutor) triggerInitEvent(event Event, handler FeatureProvider, domain string, attempt uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.initSeq[domain] != attempt {
+		return
+	}
+
+	handlerRef := newProviderRef(handler)
+	if domain == defaultDomain {
+		if !e.defaultProviderReference.equals(handlerRef) {
+			return
+		}
+	} else {
+		ref, ok := e.namedProviderReference[domain]
+		if !ok || !ref.equals(handlerRef) {
+			return
+		}
+	}
+
+	newState := stateFromEvent(event)
+	if event.EventType != ProviderConfigChange {
+		e.states.Store(domain, newState)
+	}
+
+	for _, c := range e.apiRegistry[event.EventType] {
+		e.executeHandler(*c, event)
+	}
+
+	if domain != defaultDomain {
+		for _, c := range e.scopedRegistry[domain].callbacks[event.EventType] {
+			e.executeHandler(*c, event)
+		}
+		return
+	}
+
+	for scopedDomain, registry := range e.scopedRegistry {
+		if _, ok := e.namedProviderReference[scopedDomain]; ok {
+			continue
+		}
+		for _, c := range registry.callbacks[event.EventType] {
+			e.executeHandler(*c, event)
+		}
+	}
 }
 
 // triggerEvent performs the actual event handling

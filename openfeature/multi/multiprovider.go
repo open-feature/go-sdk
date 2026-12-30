@@ -51,6 +51,7 @@ type (
 		workerGroup        sync.WaitGroup
 		shutdownFunc       context.CancelFunc
 		globalHooks        []of.Hook
+		isDomainScoped     bool
 	}
 
 	// NamedProvider extends [of.FeatureProvider] by adding a unique provider name.
@@ -86,6 +87,7 @@ type (
 		hooks            []of.Hook
 		providers        []*namedProvider
 		customComparator Comparator
+		isDomainScoped   bool
 	}
 
 	// namedEventHandler is a wrapper around an [of.EventHandler] that includes the provider name.
@@ -114,6 +116,7 @@ var (
 	_ of.FeatureProvider          = (*Provider)(nil)
 	_ of.EventHandler             = (*Provider)(nil)
 	_ of.ContextAwareStateHandler = (*Provider)(nil)
+	_ of.DomainScopedProvider     = (*Provider)(nil)
 	_ of.Tracker                  = (*Provider)(nil)
 	_ NamedProvider               = (*namedProvider)(nil)
 )
@@ -194,6 +197,9 @@ func WithGlobalHooks(hooks ...of.Hook) Option {
 // are provided determines the order in which the providers are registered and evaluated.
 func WithProvider(providerName string, provider of.FeatureProvider, hooks ...of.Hook) Option {
 	return func(conf *configuration) {
+		if scoped, ok := unwrapProvider(provider).(of.DomainScopedProvider); ok && scoped.IsDomainScoped() {
+			conf.isDomainScoped = true
+		}
 		conf.providers = append(conf.providers, &namedProvider{
 			name:            providerName,
 			FeatureProvider: provider,
@@ -274,6 +280,7 @@ func NewProvider(evaluationStrategy EvaluationStrategy, options ...Option) (*Pro
 		overallStatus:  of.NotReadyState,
 		providerStatus: make(map[string]of.State, len(providers)),
 		globalHooks:    append(config.hooks, collectedHooks...),
+		isDomainScoped: config.isDomainScoped,
 	}
 
 	var strategy StrategyFn[FlagTypes]
@@ -354,7 +361,14 @@ func (p *Provider) Init(evalCtx of.EvaluationContext) error {
 	return p.InitWithContext(context.Background(), evalCtx)
 }
 
+// IsDomainScoped reports whether any inner provider declares itself domain-scoped.
+func (p *Provider) IsDomainScoped() bool {
+	return p.isDomainScoped
+}
+
 // InitWithContext will run the initialize method for all internal [of.FeatureProvider] instances and aggregate any errors.
+// Any bound domain carried by ctx is forwarded automatically to inner
+// providers implementing [of.ContextAwareStateHandler].
 //
 // A failed initialization leaves the provider in ERROR and keeps the inner providers and the event
 // forwarder running: per the spec a provider in ERROR can still recover (§1.7, 5.3.2), and the SDK
@@ -401,14 +415,20 @@ func (p *Provider) InitWithContext(ctx context.Context, evalCtx of.EvaluationCon
 				l.LogAttrs(ctx, slog.LevelDebug, "detected EventHandler implementation")
 				handlers <- namedEventHandler{eventer, name}
 			}
+			var (
+				hasStateInit bool
+				err          error
+			)
 			if stateHandle, ok := tryAs[of.StateHandler](prov); ok {
-				var err error
+				hasStateInit = true
 				if contextAwareHandle, ok := stateHandle.(of.ContextAwareStateHandler); ok {
 					err = contextAwareHandle.InitWithContext(ctx, evalCtx)
 				} else {
 					err = stateHandle.Init(evalCtx)
 				}
+			}
 
+			if hasStateInit {
 				if err != nil {
 					l.LogAttrs(ctx, slog.LevelError, "initialization failed", slog.Any("error", err))
 					p.updateProviderState(name, stateFromInitError(err))
@@ -776,22 +796,25 @@ func (p *Provider) Track(ctx context.Context, trackingEventName string, evaluati
 	}
 }
 
-// tryAs attempts to extract and type-assert the underlying [of.FeatureProvider] from a [NamedProvider].
-// It first checks if the provider implements an unwrap() method to access the wrapped provider,
-// then attempts to cast that provider to type T. Returns the casted value and true if successful,
-// or the zero value of T and false if the provider doesn't support unwrapping or doesn't implement type T.
-// This is used internally to check if wrapped providers implement optional interfaces like
-// [of.StateHandler], [of.EventHandler], or [of.Tracker].
-func tryAs[T any](p NamedProvider) (T, bool) {
-	var v T
-
-	unwrapped, ok := p.(interface {
-		unwrap() of.FeatureProvider
-	})
-	if !ok {
-		return v, false
+// unwrapProvider recursively unwraps SDK wrapper layers (such as hookIsolator and namedProvider)
+// to return the underlying user [of.FeatureProvider].
+func unwrapProvider(p of.FeatureProvider) of.FeatureProvider {
+	for {
+		unwrapped, ok := p.(interface {
+			unwrap() of.FeatureProvider
+		})
+		if !ok {
+			return p
+		}
+		p = unwrapped.unwrap()
 	}
+}
 
-	v, ok = unwrapped.unwrap().(T)
+// tryAs attempts to extract and type-assert the underlying [of.FeatureProvider] from a [NamedProvider].
+// It recursively unwraps SDK wrapper layers (e.g. hook isolators and named wrappers) before asserting T.
+// This is used internally to check if wrapped providers implement optional interfaces like
+// [of.StateHandler], [of.ContextAwareStateHandler], [of.EventHandler], [of.Tracker], or [of.DomainScopedProvider].
+func tryAs[T any](p NamedProvider) (T, bool) {
+	v, ok := unwrapProvider(p).(T)
 	return v, ok
 }
