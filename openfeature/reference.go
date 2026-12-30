@@ -19,6 +19,8 @@ type providerReference struct {
 	featureProvider   FeatureProvider
 	kind              reflect.Kind
 	shutdownSemaphore chan any
+	flushCh           chan chan struct{}
+	listenerDone      chan struct{}
 }
 
 func (pr providerReference) equals(other providerReference) bool {

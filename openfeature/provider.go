@@ -111,6 +111,26 @@ type EventHandler interface {
 	EventChannel() <-chan Event
 }
 
+// LifecycleEventEmitter is an optional interface that a [FeatureProvider] can implement
+// to declare ownership of its lifecycle events ([ProviderReady], [ProviderError]) on its
+// [EventChannel].
+//
+// When EmitsLifecycleEvents returns true, the SDK derives the provider's status solely
+// from events emitted on its [EventChannel] and does not synthesize [ProviderReady] or
+// [ProviderError] events upon Init or InitWithContext completion.
+type LifecycleEventEmitter interface {
+	EventHandler
+	EmitsLifecycleEvents() bool
+}
+
+func ownsLifecycleEvents(provider FeatureProvider) bool {
+	if _, ok := provider.(EventHandler); !ok {
+		return false
+	}
+	emitter, ok := provider.(LifecycleEventEmitter)
+	return ok && emitter.EmitsLifecycleEvents()
+}
+
 // EventType emitted by a provider implementation
 type EventType string
 
