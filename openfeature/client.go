@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync/atomic"
 	"unicode/utf8"
@@ -220,13 +221,17 @@ func (f FlagMetadata) GetBool(key string) (bool, error) {
 	}
 }
 
-// GetInt fetch int64 value from FlagMetadata.
+// GetInt fetch int64 value from FlagMetadata. A float holding a whole number
+// within the range of int64 is converted, so that metadata decoded from JSON,
+// where every number is a float64, can be read.
 // Returns an error if the key does not exist, or, the value is of the wrong type
+// or cannot be converted without loss.
 func (f FlagMetadata) GetInt(key string) (int64, error) {
 	v, ok := f[key]
 	if !ok {
 		return 0, fmt.Errorf("key %s does not exist in FlagMetadata", key)
 	}
+	var float float64
 	switch t := v.(type) {
 	case int:
 		return int64(v.(int)), nil
@@ -238,13 +243,25 @@ func (f FlagMetadata) GetInt(key string) (int64, error) {
 		return int64(v.(int32)), nil
 	case int64:
 		return v.(int64), nil
+	case float32:
+		float = float64(t)
+	case float64:
+		float = t
 	default:
 		return 0, fmt.Errorf("wrong type for key %s, expected integer, got %T", key, t)
 	}
+	// NaN differs from its truncation and the infinities are out of range.
+	// math.MaxInt64 rounds up to 2^63 as a float64, which does not fit.
+	if float != math.Trunc(float) || float < math.MinInt64 || float >= math.MaxInt64 {
+		return 0, fmt.Errorf("wrong type for key %s, expected integer, got %T", key, v)
+	}
+	return int64(float), nil
 }
 
-// GetFloat fetch float64 value from FlagMetadata.
+// GetFloat fetch float64 value from FlagMetadata. An integer is converted if a
+// float64 holds it exactly, as it does every integer up to 2^53 in magnitude.
 // Returns an error if the key does not exist, or, the value is of the wrong type
+// or cannot be converted without loss.
 func (f FlagMetadata) GetFloat(key string) (float64, error) {
 	v, ok := f[key]
 	if !ok {
@@ -252,12 +269,18 @@ func (f FlagMetadata) GetFloat(key string) (float64, error) {
 	}
 	switch t := v.(type) {
 	case float32:
-		return float64(v.(float32)), nil
+		return float64(t), nil
 	case float64:
-		return v.(float64), nil
-	default:
-		return 0, fmt.Errorf("wrong type for key %s, expected float, got %T", key, t)
+		return t, nil
+	case int, int8, int16, int32, int64:
+		// GetInt cannot fail for an integer type.
+		integer, _ := f.GetInt(key)
+		// Converting 2^63 back to int64 overflows, so it is ruled out first.
+		if float := float64(integer); float < math.MaxInt64 && int64(float) == integer {
+			return float, nil
+		}
 	}
+	return 0, fmt.Errorf("wrong type for key %s, expected float, got %T", key, v)
 }
 
 // Option applies a change to EvaluationOptions
