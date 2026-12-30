@@ -64,3 +64,41 @@ func TestMultiProvider_TrackConcurrentWithShutdown(t *testing.T) {
 	provider.Track(ctx, "after-shutdown", of.EvaluationContext{}, of.TrackingEventDetails{})
 	require.Equal(t, before, calls.Load(), "tracking after shutdown must be skipped")
 }
+
+// TestMultiProvider_EventChannelConcurrentWithReinit verifies race-free reads of
+// EventChannel() across repeated Init/Shutdown cycles.
+func TestMultiProvider_EventChannelConcurrentWithReinit(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	inner := newEventingProvider(ctrl, "eventer", nil)
+	mp, err := NewProvider(StrategyFirstMatch, WithProvider("eventer", inner))
+	require.NoError(t, err)
+	t.Cleanup(mp.Shutdown)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	stop := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = mp.EventChannel()
+			}
+		}
+	}()
+	stopReaders := sync.OnceFunc(func() {
+		close(stop)
+		<-readerDone
+	})
+	defer stopReaders()
+
+	for range 10 {
+		require.NoError(t, mp.InitWithContext(ctx, of.EvaluationContext{}))
+		require.NoError(t, mp.ShutdownWithContext(ctx))
+	}
+	stopReaders()
+}
