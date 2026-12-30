@@ -113,7 +113,7 @@ If the provider you're looking for hasn't been created yet, see the [develop a p
 Once you've added a provider as a dependency, it can be registered with OpenFeature like this:
 
 ```go
-openfeature.SetProviderAndWait(MyProvider{})
+openfeature.SetProviderAndWait(&MyProvider{})
 ```
 
 In some situations, it may be beneficial to register multiple providers in the same application.
@@ -364,60 +364,62 @@ type MyFeatureProvider struct{}
 // Required: Methods below implements openfeature.FeatureProvider interface
 // This is the core interface implementation required from a provider
 // Metadata returns the metadata of the provider
-func (i MyFeatureProvider) Metadata() openfeature.Metadata {
+func (i *MyFeatureProvider) Metadata() openfeature.Metadata {
   return openfeature.Metadata{
     Name: "MyFeatureProvider",
   }
 }
 
 // Hooks returns a collection of openfeature.Hook defined by this provider
-func (i MyFeatureProvider) Hooks() []openfeature.Hook {
+func (i *MyFeatureProvider) Hooks() []openfeature.Hook {
   // Hooks that should be included with the provider
   return []openfeature.Hook{}
 }
 // BooleanEvaluation returns a boolean flag
-func (i MyFeatureProvider) BooleanEvaluation(ctx context.Context, flag string, defaultValue bool, flatCtx openfeature.FlattenedContext) openfeature.BoolResolutionDetail {
+func (i *MyFeatureProvider) BooleanEvaluation(ctx context.Context, flag string, defaultValue bool, flatCtx openfeature.FlattenedContext) openfeature.BoolResolutionDetail {
   // code to evaluate boolean
 }
 
 // StringEvaluation returns a string flag
-func (i MyFeatureProvider) StringEvaluation(ctx context.Context, flag string, defaultValue string, flatCtx openfeature.FlattenedContext) openfeature.StringResolutionDetail {
+func (i *MyFeatureProvider) StringEvaluation(ctx context.Context, flag string, defaultValue string, flatCtx openfeature.FlattenedContext) openfeature.StringResolutionDetail {
   // code to evaluate string
 }
 
 // FloatEvaluation returns a float flag
-func (i MyFeatureProvider) FloatEvaluation(ctx context.Context, flag string, defaultValue float64, flatCtx openfeature.FlattenedContext) openfeature.FloatResolutionDetail {
+func (i *MyFeatureProvider) FloatEvaluation(ctx context.Context, flag string, defaultValue float64, flatCtx openfeature.FlattenedContext) openfeature.FloatResolutionDetail {
   // code to evaluate float
 }
 
 // IntEvaluation returns an int flag
-func (i MyFeatureProvider) IntEvaluation(ctx context.Context, flag string, defaultValue int64, flatCtx openfeature.FlattenedContext) openfeature.IntResolutionDetail {
+func (i *MyFeatureProvider) IntEvaluation(ctx context.Context, flag string, defaultValue int64, flatCtx openfeature.FlattenedContext) openfeature.IntResolutionDetail {
   // code to evaluate int
 }
 
 // ObjectEvaluation returns an object flag
-func (i MyFeatureProvider) ObjectEvaluation(ctx context.Context, flag string, defaultValue any, flatCtx openfeature.FlattenedContext) openfeature.InterfaceResolutionDetail {
+func (i *MyFeatureProvider) ObjectEvaluation(ctx context.Context, flag string, defaultValue any, flatCtx openfeature.FlattenedContext) openfeature.InterfaceResolutionDetail {
   // code to evaluate object
 }
 
 // Optional: openfeature.StateHandler implementation
-// Providers can opt-in for initialization & shutdown behavior by implementing this interface
+// Providers can opt-in for initialization & shutdown behavior by implementing this interface.
+// Note: providers implementing StateHandler, ContextAwareStateHandler, or EventHandler must be
+// registered as pointers (e.g., openfeature.SetProviderAndWait(&MyFeatureProvider{})).
 
 // Init holds initialization logic of the provider
-func (i MyFeatureProvider) Init(evaluationContext openfeature.EvaluationContext) error {
+func (i *MyFeatureProvider) Init(evaluationContext openfeature.EvaluationContext) error {
   // code to initialize your provider
 }
 
 // Shutdown define the shutdown operation of the provider
-func (i MyFeatureProvider) Shutdown() {
+func (i *MyFeatureProvider) Shutdown() {
   // code to shutdown your provider
 }
 
 // Optional: openfeature.EventHandler implementation.
-// Providers can opt-in for eventing support by implementing this interface
+// Providers can opt-in for eventing support by implementing this interface.
 
 // EventChannel returns the event channel of this provider
-func (i MyFeatureProvider) EventChannel() <-chan openfeature.Event {
+func (i *MyFeatureProvider) EventChannel() <-chan openfeature.Event {
   // expose event channel from this provider. SDK listen to this channel and invoke event handlers
 }
 ```

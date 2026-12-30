@@ -1,6 +1,7 @@
 package openfeature
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -228,7 +229,7 @@ func TestRequirement_1_1_2_4(t *testing.T) {
 		// given - a provider with state handling capability, with substantial initializing delay
 		initialized := false
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			StateHandler
 		}{
@@ -258,7 +259,7 @@ func TestRequirement_1_1_2_4(t *testing.T) {
 		// given - a provider with state handling capability, with substantial initializing delay
 		initialized := false
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			StateHandler
 		}{
@@ -286,7 +287,7 @@ func TestRequirement_1_1_2_4(t *testing.T) {
 
 	t.Run("error return and eventing", func(t *testing.T) {
 		// given - provider with initialization error & error handlers registered
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			StateHandler
 		}{
@@ -333,7 +334,7 @@ func TestRequirement_1_1_2_4(t *testing.T) {
 		initialized := false
 
 		s := make(chan struct{}) // to block the initialization
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			StateHandler
 		}{
@@ -798,8 +799,8 @@ func TestReplaceUncomparableProvider(t *testing.T) {
 			api := newAPI()
 			t.Cleanup(func() { _ = api.Shutdown(t.Context()) })
 
-			oldProvider := uncomparableProvider{flags: map[string]bool{"old": true}, shutdown: make(chan any, 1)}
-			newProvider := uncomparableProvider{flags: map[string]bool{"new": true}, shutdown: make(chan any, 1)}
+			oldProvider := &uncomparableProvider{flags: map[string]bool{"old": true}, shutdown: make(chan any, 1)}
+			newProvider := &uncomparableProvider{flags: map[string]bool{"new": true}, shutdown: make(chan any, 1)}
 
 			if err := api.SetProviderAndWait(t.Context(), oldProvider, opts...); err != nil {
 				t.Fatalf("setting the first provider: %v", err)
@@ -842,8 +843,8 @@ func TestReplaceDeeplyEqualProvider(t *testing.T) {
 			// Both providers share the channel, so they differ only by pointer.
 			shutdown := make(chan any, 2)
 			oldConfig, newConfig := "config", "config"
-			oldProvider := pointerFieldProvider{config: &oldConfig, shutdown: shutdown}
-			newProvider := pointerFieldProvider{config: &newConfig, shutdown: shutdown}
+			oldProvider := &pointerFieldProvider{config: &oldConfig, shutdown: shutdown}
+			newProvider := &pointerFieldProvider{config: &newConfig, shutdown: shutdown}
 
 			if err := api.SetProviderAndWait(t.Context(), oldProvider, opts...); err != nil {
 				t.Fatalf("setting the first provider: %v", err)
@@ -865,13 +866,120 @@ func TestReplaceDeeplyEqualProvider(t *testing.T) {
 	}
 }
 
+type valueOnlyProvider struct {
+	NoopProvider
+}
+
+type valueContextAwareProvider struct {
+	NoopProvider
+}
+
+func (p valueContextAwareProvider) Init(EvaluationContext) error { return nil }
+func (p valueContextAwareProvider) Shutdown()                    {}
+func (p valueContextAwareProvider) InitWithContext(context.Context, EvaluationContext) error {
+	return nil
+}
+func (p valueContextAwareProvider) ShutdownWithContext(context.Context) error { return nil }
+
+type valueEventingProvider struct {
+	NoopProvider
+	ProviderEventing
+}
+
+func TestRequirePointerForStatefulAndEventingProviders(t *testing.T) {
+	t.Cleanup(resetSingleton)
+
+	// Value-type providers without StateHandler/EventHandler remain allowed.
+	if err := SetProviderAndWait(NoopProvider{}); err != nil {
+		t.Fatalf("NoopProvider value should be allowed: %v", err)
+	}
+	if err := SetProviderAndWait(valueOnlyProvider{}); err != nil {
+		t.Fatalf("stateless value provider should be allowed: %v", err)
+	}
+	if err := SetNamedProviderAndWait("value-domain", valueOnlyProvider{}); err != nil {
+		t.Fatalf("stateless named value provider should be allowed: %v", err)
+	}
+
+	var typedNilState *pointerFieldProvider
+	var typedNilEvent *funcFieldEventingProvider
+
+	rejected := map[string]FeatureProvider{
+		"StateHandler value":             pointerFieldProvider{},
+		"uncomparable StateHandler":      uncomparableProvider{flags: map[string]bool{"a": true}},
+		"ContextAwareStateHandler value": valueContextAwareProvider{},
+		"EventHandler value":             valueEventingProvider{ProviderEventing: ProviderEventing{c: make(chan Event, 1)}},
+		"typed nil StateHandler":         typedNilState,
+		"typed nil EventHandler":         typedNilEvent,
+	}
+
+	for name, provider := range rejected {
+		t.Run(name, func(t *testing.T) {
+			api := newAPI()
+			t.Cleanup(func() { _ = api.Shutdown(t.Context()) })
+
+			baseline := &pointerFieldProvider{shutdown: make(chan any, 2)}
+			if err := api.SetProviderAndWait(t.Context(), baseline); err != nil {
+				t.Fatalf("setting baseline default provider: %v", err)
+			}
+			if err := api.SetProviderAndWait(t.Context(), baseline, WithDomain("d")); err != nil {
+				t.Fatalf("setting baseline domain provider: %v", err)
+			}
+
+			if err := api.SetProvider(t.Context(), provider); err == nil {
+				t.Fatalf("expected SetProvider to reject %s", name)
+			}
+			if err := api.SetProviderAndWait(t.Context(), provider); err == nil {
+				t.Fatalf("expected SetProviderAndWait to reject %s", name)
+			}
+			if err := api.SetProvider(t.Context(), provider, WithDomain("d")); err == nil {
+				t.Fatalf("expected SetProvider(WithDomain) to reject %s", name)
+			}
+			if err := api.SetProviderAndWait(t.Context(), provider, WithDomain("d")); err == nil {
+				t.Fatalf("expected SetProviderAndWait(WithDomain) to reject %s", name)
+			}
+
+			// Rejected registrations must not shut down or replace existing bindings.
+			expectTimeout(t, baseline.shutdown, "rejected registration must not shut down baseline provider")
+		})
+	}
+
+	t.Run("package-level setters", func(t *testing.T) {
+		t.Cleanup(resetSingleton)
+		p := valueContextAwareProvider{}
+		if err := SetProvider(p); err == nil {
+			t.Error("SetProvider should reject value-type ContextAwareStateHandler")
+		}
+		if err := SetProviderAndWait(p); err == nil {
+			t.Error("SetProviderAndWait should reject value-type ContextAwareStateHandler")
+		}
+		if err := SetProviderWithContext(t.Context(), p); err == nil {
+			t.Error("SetProviderWithContext should reject value-type ContextAwareStateHandler")
+		}
+		if err := SetProviderWithContextAndWait(t.Context(), p); err == nil {
+			t.Error("SetProviderWithContextAndWait should reject value-type ContextAwareStateHandler")
+		}
+		if err := SetNamedProvider("dom", p); err == nil {
+			t.Error("SetNamedProvider should reject value-type ContextAwareStateHandler")
+		}
+		if err := SetNamedProviderAndWait("dom", p); err == nil {
+			t.Error("SetNamedProviderAndWait should reject value-type ContextAwareStateHandler")
+		}
+		if err := SetNamedProviderWithContext(t.Context(), "dom", p); err == nil {
+			t.Error("SetNamedProviderWithContext should reject value-type ContextAwareStateHandler")
+		}
+		if err := SetNamedProviderWithContextAndWait(t.Context(), "dom", p); err == nil {
+			t.Error("SetNamedProviderWithContextAndWait should reject value-type ContextAwareStateHandler")
+		}
+	})
+}
+
 func use(vals ...any) {
 	for _, val := range vals {
 		_ = val
 	}
 }
 
-func setupProviderWithSemaphores() (struct {
+func setupProviderWithSemaphores() (*struct {
 	FeatureProvider
 	StateHandler
 	EventHandler
@@ -897,7 +1005,7 @@ func setupProviderWithSemaphores() (struct {
 	}
 
 	// Derive provider with initialize & shutdown support
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler

@@ -20,7 +20,7 @@ func TestEventHandler_RegisterUnregisterEventProvider(t *testing.T) {
 	t.Run("Accepts addition of eventing providers", func(t *testing.T) {
 		eventingImpl := &ProviderEventing{}
 
-		eventingProvider := struct {
+		eventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -54,7 +54,7 @@ func TestEventHandler_Eventing(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		eventingProvider := struct {
+		eventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -119,7 +119,7 @@ func TestEventHandler_Eventing(t *testing.T) {
 		}
 
 		// NoopProvider backed event supported provider
-		eventingProvider := struct {
+		eventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -196,7 +196,7 @@ func TestEventHandler_clientAssociation(t *testing.T) {
 	}
 
 	// eventing supported provider
-	defaultProvider := struct {
+	defaultProvider := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -211,7 +211,7 @@ func TestEventHandler_clientAssociation(t *testing.T) {
 	}
 
 	// named provider(associated to domain someClient)
-	err = SetNamedProviderAndWait("someClient", struct {
+	err = SetNamedProviderAndWait("someClient", &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -258,7 +258,7 @@ func TestEventHandler_ErrorCodeForwardedToHandlers(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -316,7 +316,7 @@ func TestEventHandler_ErrorCodeOnlyForProviderError(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -374,7 +374,7 @@ func TestEventHandler_HandlersGetOwnEventDetails(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -444,7 +444,7 @@ func TestEventHandler_ErrorHandling(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -514,7 +514,7 @@ func TestEventHandler_ErrorHandling(t *testing.T) {
 // Covers the handler run on registration, which does not reach the event channel.
 func TestEventHandler_ErrorHandlingOnRegistration(t *testing.T) {
 	readyProvider := func() FeatureProvider {
-		return struct {
+		return &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -616,7 +616,7 @@ func TestEventHandler_InitOfProvider(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -651,7 +651,7 @@ func TestEventHandler_InitOfProvider(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -687,7 +687,7 @@ func TestEventHandler_InitOfProvider(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -724,7 +724,7 @@ func TestEventHandler_InitOfProvider(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -762,7 +762,7 @@ func TestEventHandler_InitOfProviderError(t *testing.T) {
 	t.Run("for default provider in global scope", func(t *testing.T) {
 		t.Cleanup(resetSingleton)
 
-		initFailingProvider := struct {
+		initFailingProvider := &struct {
 			FeatureProvider
 			StateHandler
 			EventHandler
@@ -796,7 +796,7 @@ func TestEventHandler_InitOfProviderError(t *testing.T) {
 	t.Run("for default provider with unassociated client handler", func(t *testing.T) {
 		t.Cleanup(resetSingleton)
 
-		initFailingProvider := struct {
+		initFailingProvider := &struct {
 			FeatureProvider
 			StateHandler
 			EventHandler
@@ -832,7 +832,7 @@ func TestEventHandler_InitOfProviderError(t *testing.T) {
 	t.Run("for named provider in client scope", func(t *testing.T) {
 		t.Cleanup(resetSingleton)
 
-		initFailingProvider := struct {
+		initFailingProvider := &struct {
 			FeatureProvider
 			StateHandler
 			EventHandler
@@ -872,7 +872,7 @@ func TestEventHandler_InitOfProviderError(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -914,7 +914,7 @@ func TestEventHandler_ProviderReadiness(t *testing.T) {
 			c: make(chan Event),
 		}
 
-		readyEventingProvider := struct {
+		readyEventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -949,7 +949,7 @@ func TestEventHandler_ProviderReadiness(t *testing.T) {
 			c: make(chan Event),
 		}
 
-		readyEventingProvider := struct {
+		readyEventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -986,7 +986,7 @@ func TestEventHandler_ProviderReadiness(t *testing.T) {
 			c: make(chan Event),
 		}
 
-		readyEventingProvider := struct {
+		readyEventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1018,7 +1018,7 @@ func TestEventHandler_ProviderReadiness(t *testing.T) {
 	t.Run("no event if provider is not ready", func(t *testing.T) {
 		t.Cleanup(resetSingleton)
 
-		notReadyEventingProvider := struct {
+		notReadyEventingProvider := &struct {
 			FeatureProvider
 			StateHandler
 			EventHandler
@@ -1056,7 +1056,7 @@ func TestEventHandler_ProviderReadiness(t *testing.T) {
 	t.Run("no event if subscribed for some other event", func(t *testing.T) {
 		t.Cleanup(resetSingleton)
 
-		readyEventingProvider := struct {
+		readyEventingProvider := &struct {
 			FeatureProvider
 			StateHandler
 			EventHandler
@@ -1102,7 +1102,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1136,7 +1136,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1177,7 +1177,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1228,7 +1228,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1269,7 +1269,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1305,7 +1305,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1350,7 +1350,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1395,7 +1395,7 @@ func TestEventHandler_HandlersRunImmediately(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		provider := struct {
+		provider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1432,7 +1432,7 @@ func TestEventHandler_multiSubs(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	eventingProvider := struct {
+	eventingProvider := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -1444,7 +1444,7 @@ func TestEventHandler_multiSubs(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	eventingProvideOther := struct {
+	eventingProvideOther := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -1582,7 +1582,7 @@ func TestEventHandler_1ToNMapping(t *testing.T) {
 			c: make(chan Event, 1),
 		}
 
-		eventingProvider := struct {
+		eventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1610,7 +1610,7 @@ func TestEventHandler_1ToNMapping(t *testing.T) {
 	})
 
 	t.Run("avoid unsubscribe from active providers - default and named", func(t *testing.T) {
-		eventingProvider := struct {
+		eventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1627,7 +1627,7 @@ func TestEventHandler_1ToNMapping(t *testing.T) {
 
 		executor.registerNamedEventingProvider("clientA", eventingProvider)
 
-		overridingProvider := struct {
+		overridingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1645,7 +1645,7 @@ func TestEventHandler_1ToNMapping(t *testing.T) {
 	})
 
 	t.Run("avoid unsubscribe from active providers - named only", func(t *testing.T) {
-		eventingProvider := struct {
+		eventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1662,7 +1662,7 @@ func TestEventHandler_1ToNMapping(t *testing.T) {
 
 		executor.registerNamedEventingProvider("clientB", eventingProvider)
 
-		overridingProvider := struct {
+		overridingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1680,7 +1680,7 @@ func TestEventHandler_1ToNMapping(t *testing.T) {
 	})
 
 	t.Run("unbound providers must be removed from active subscriptions", func(t *testing.T) {
-		eventingProvider := struct {
+		eventingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1695,7 +1695,7 @@ func TestEventHandler_1ToNMapping(t *testing.T) {
 
 		executor.registerNamedEventingProvider("clientA", eventingProvider)
 
-		overridingProvider := struct {
+		overridingProvider := &struct {
 			FeatureProvider
 			EventHandler
 		}{
@@ -1920,7 +1920,7 @@ func TestEventHandler_ChannelClosure(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	eventingProvider := struct {
+	eventingProvider := &struct {
 		FeatureProvider
 		EventHandler
 	}{

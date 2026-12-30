@@ -892,7 +892,7 @@ func TestRequirement_1_4_14(t *testing.T) {
 			_ = api.Shutdown(context.Background()) //nolint:usetesting
 		})
 
-		notReadyProvider := struct {
+		notReadyProvider := &struct {
 			FeatureProvider
 			StateHandler
 			EventHandler
@@ -927,7 +927,7 @@ func TestRequirement_1_4_14(t *testing.T) {
 			_ = api.Shutdown(context.Background()) //nolint:usetesting
 		})
 
-		fatalProvider := struct {
+		fatalProvider := &struct {
 			FeatureProvider
 			StateHandler
 			EventHandler
@@ -1544,7 +1544,7 @@ func TestRequirement_1_7_2(t *testing.T) {
 		t.Fatalf("expected client to report NOT READY state")
 	}
 
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		EventHandler
 	}{
@@ -1567,7 +1567,7 @@ func TestRequirement_1_7_2(t *testing.T) {
 // terminates abnormally
 func TestRequirement_1_7_3(t *testing.T) {
 	t.Cleanup(resetSingleton)
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -1591,7 +1591,7 @@ func TestRequirement_1_7_3(t *testing.T) {
 // terminates abnormally and indicates error code PROVIDER_FATAL.
 func TestRequirement_1_7_4(t *testing.T) {
 	t.Cleanup(resetSingleton)
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -1616,7 +1616,7 @@ func TestRequirement_1_7_4(t *testing.T) {
 // terminates abnormally and indicates error code PROVIDER_FATAL.
 func TestRequirement_1_7_5(t *testing.T) {
 	t.Cleanup(resetSingleton)
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -1655,7 +1655,7 @@ func TestRequirement_1_7_6(t *testing.T) {
 		close(blockChan)
 	})
 
-	notReadyEventingProvider := struct {
+	notReadyEventingProvider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -1694,7 +1694,7 @@ func TestRequirement_1_7_6(t *testing.T) {
 // is in FATAL.
 func TestRequirement_1_7_7(t *testing.T) {
 	t.Cleanup(resetSingleton)
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -1743,7 +1743,7 @@ func TestEvaluationDetails_NotReady(t *testing.T) {
 		_ = api.Shutdown(context.Background()) //nolint:usetesting
 	})
 
-	notReadyProvider := struct {
+	notReadyProvider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -1800,7 +1800,7 @@ func TestEvaluationDetails_Fatal(t *testing.T) {
 		_ = api.Shutdown(context.Background()) //nolint:usetesting
 	})
 
-	fatalProvider := struct {
+	fatalProvider := &struct {
 		FeatureProvider
 		StateHandler
 		EventHandler
@@ -1870,7 +1870,7 @@ func TestRequirement_5_3_5(t *testing.T) {
 		c: make(chan Event, 1),
 	}
 
-	provider := struct {
+	provider := &struct {
 		FeatureProvider
 		EventHandler
 	}{

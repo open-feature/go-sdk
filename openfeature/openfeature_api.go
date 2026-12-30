@@ -196,11 +196,34 @@ func (a *EvaluationAPI) unbindIfUnreferenced(oldProvider FeatureProvider) {
 	unbindProvider(oldProvider, a)
 }
 
+// validateProviderPointer checks that providers implementing StateHandler,
+// ContextAwareStateHandler, or EventHandler are passed as non-nil pointers so
+// lifecycle identity comparisons remain reliable.
+func validateProviderPointer(provider FeatureProvider) error {
+	_, isState := provider.(StateHandler)
+	_, isContextState := provider.(ContextAwareStateHandler)
+	_, isEvent := provider.(EventHandler)
+	if !isState && !isContextState && !isEvent {
+		return nil
+	}
+	rv := reflect.ValueOf(provider)
+	if rv.Kind() != reflect.Pointer {
+		return fmt.Errorf("provider %T implements state or event management and must be a pointer", provider)
+	}
+	if rv.IsNil() {
+		return fmt.Errorf("provider %T implements state or event management and must be a non-nil pointer", provider)
+	}
+	return nil
+}
+
 // setProvider sets the default FeatureProvider of the EvaluationAPI with context-aware initialization.
 // Returns an error immediately if the provider is already bound to a different API instance (spec 1.8.4).
 func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvider) (<-chan error, error) {
 	if provider == nil {
 		return nil, errNilDefaultProvider
+	}
+	if err := validateProviderPointer(provider); err != nil {
+		return nil, err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -227,6 +250,9 @@ func (a *EvaluationAPI) setProvider(ctx context.Context, provider FeatureProvide
 func (a *EvaluationAPI) setDomainProvider(ctx context.Context, domain string, provider FeatureProvider) (<-chan error, error) {
 	if provider == nil {
 		return nil, errNilProvider
+	}
+	if err := validateProviderPointer(provider); err != nil {
+		return nil, err
 	}
 
 	a.mu.Lock()
