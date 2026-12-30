@@ -1390,7 +1390,7 @@ func (m *mockProviderWithEvents) Track(ctx context.Context, trackingEventName st
 }
 
 func TestMultiProvider_ReinitializeAfterShutdown_NoEventProviders(t *testing.T) {
-	inMemory := imp.NewInMemoryProvider(map[string]imp.InMemoryFlag{})
+	inMemory := struct{ of.FeatureProvider }{imp.NewInMemoryProvider(map[string]imp.InMemoryFlag{})}
 	mp, err := NewProvider(StrategyFirstMatch, WithProvider("mem", inMemory))
 	require.NoError(t, err)
 
